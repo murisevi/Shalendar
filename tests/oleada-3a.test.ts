@@ -38,6 +38,12 @@ describe.each(['SQLite', 'PostgreSQL'] as const)('Oleada 3A backend parity: %s',
           'utf8'
         )
       );
+      await pg.exec(
+        fs.readFileSync(
+          new URL('../server/persistence/migrations/003_oleada_3b.sql', import.meta.url),
+          'utf8'
+        )
+      );
       const pool: PgPoolLike = {
         async query<T>(sql: string, values?: readonly unknown[]) {
           const result = await pg!.query<T>(sql, values ? [...values] : []);

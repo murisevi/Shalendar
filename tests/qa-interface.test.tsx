@@ -228,6 +228,7 @@ it('QA-16/17: PlanView saves a note without changing morning/no, then comparison
   expect(entries.find((entry) => entry.slot === 'afternoon')?.status).toBe('no');
   expect(entries.find((entry) => entry.slot === 'evening')?.status).toBe('yes');
   await click(button('Comparison'));
+  await settle(() => container.querySelector('table tbody tr td:nth-child(2) button') !== null);
   for (const expected of ['maybe', 'no', null, 'yes'] as const) {
     const cell = container.querySelector('table tbody tr td:nth-child(2) button')!;
     expect(cell).toBeTruthy();

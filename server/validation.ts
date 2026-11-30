@@ -54,10 +54,32 @@ export const externalUrlSchema = z
 
 export class ValidationError extends Error {}
 
+export const specificSlotSchema = z.enum([
+  'morning',
+  'afternoon',
+  'evening',
+  'breakfast',
+  'lunch',
+  'snack',
+  'dinner',
+]);
+
+export const availabilitySlotSchema = z.enum([
+  'all',
+  'morning',
+  'afternoon',
+  'evening',
+  'breakfast',
+  'lunch',
+  'snack',
+  'dinner',
+]);
+
 // Run against the effective values after defaults/partial updates, before writing either store.
 export function validatePlanDates(input: {
   startMonth: string; endMonth: string; votingDeadline?: string | null;
   confirmedDate?: string | null; confirmedEndDate?: string | null;
+  confirmedSlot?: string | null;
   confirmedTime?: string | null; confirmedTimezone?: string | null;
 }): void {
   const result = z.object({
@@ -65,6 +87,7 @@ export function validatePlanDates(input: {
     votingDeadline: deadlineSchema.nullable().optional(),
     confirmedDate: calendarDateSchema.nullable().optional(),
     confirmedEndDate: calendarDateSchema.nullable().optional(),
+    confirmedSlot: specificSlotSchema.nullable().optional(),
     confirmedTime: clockTimeSchema.nullable().optional(),
     confirmedTimezone: timezoneSchema.nullable().optional(),
   }).safeParse(input);
@@ -72,5 +95,8 @@ export function validatePlanDates(input: {
   if (input.endMonth < input.startMonth) throw new ValidationError('El mes final es anterior al inicial');
   if (input.confirmedEndDate && (!input.confirmedDate || input.confirmedEndDate < input.confirmedDate)) {
     throw new ValidationError('La fecha final es anterior al inicio o falta la fecha inicial');
+  }
+  if (input.confirmedSlot && !input.confirmedDate) {
+    throw new ValidationError('Falta la fecha confirmada para la franja elegida');
   }
 }

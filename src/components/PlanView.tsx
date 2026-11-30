@@ -1,7 +1,8 @@
 import { dayAvailabilityChanges, personalNoteChanges } from '../lib/availabilityChanges';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BellRing,
   Calendar,
   Check,
   HelpCircle,
@@ -37,8 +38,10 @@ import type {
   AvailabilityEntry,
   AvailabilitySlot,
   AvailabilityStatus,
+  Participant,
   PlanSnapshot,
   RsvpStatus,
+  SpecificSlot,
   SubPollCategory,
   UpdatePlanSettingsRequest,
 } from '../../shared/types';
@@ -49,11 +52,16 @@ import {
   formatDateISO,
   formatDateRange,
   formatDateShortParts,
+  getSlotMeta,
   isSlotGranularity,
+  isSpecificSlot,
   isVotingEffectivelyOpen,
+  makeVoteKey,
   normalizeEnabledSlots,
   rankBestDates,
   rankBestRanges,
+  rankVotingCandidates,
+  resolveVoteSlot,
   type RankingSortMode,
 } from '../../shared/dates';
 import { getRemainingDays } from '../../shared/persistence';
@@ -71,22 +79,32 @@ import {
   saveParticipantToken,
   type ThemeMode,
 } from '../lib/storage';
-import { downloadOrShareInviteCard } from '../lib/inviteCard';
 import { useI18n } from '../lib/i18n';
 import { Avatar, AvatarStack } from './Avatar';
 import { LanguageSelector } from './LanguageSelector';
 import { InteractiveCalendar } from './InteractiveCalendar';
 import { VotingPanel } from './VotingPanel';
-import { ComparisonMatrix } from './ComparisonMatrix';
 import { DayInspector } from './DayInspector';
 import { IdentityModal } from './IdentityModal';
 import { PlanIntroModal } from './PlanIntroModal';
-import { ShareModal } from './ShareModal';
-import { PlanSettingsModal } from './PlanSettingsModal';
 import { RsvpPanel } from './RsvpPanel';
-import { PlanLogisticsPanel, type LogisticsSection } from './PlanLogisticsPanel';
 import { BottomSheet } from './BottomSheet';
+import { StorageWarningBanner } from './StorageWarningBanner';
+import type { LogisticsSection } from './PlanLogisticsPanel';
 import { useIsMobile } from '../lib/useMediaQuery';
+
+const ComparisonMatrix = lazy(() =>
+  import('./ComparisonMatrix').then((m) => ({ default: m.ComparisonMatrix }))
+);
+const ShareModal = lazy(() =>
+  import('./ShareModal').then((m) => ({ default: m.ShareModal }))
+);
+const PlanSettingsModal = lazy(() =>
+  import('./PlanSettingsModal').then((m) => ({ default: m.PlanSettingsModal }))
+);
+const PlanLogisticsPanel = lazy(() =>
+  import('./PlanLogisticsPanel').then((m) => ({ default: m.PlanLogisticsPanel }))
+);
 
 type ViewTab = 'calendar' | 'voting' | 'matrix' | 'logistics';
 type MobileTab = 'calendar' | 'voting' | 'logistics' | 'group';
@@ -416,6 +434,17 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
     return set;
   }, [snapshot, me]);
 
+  const myVotedKeys = useMemo(() => {
+    const set = new Set<string>();
+    if (!snapshot || !me) return set;
+    for (const v of snapshot.votes) {
+      if (v.participantId === me.id) {
+        set.add(makeVoteKey(v.date, resolveVoteSlot(snapshot.plan.granularity, v.slot)));
+      }
+    }
+    return set;
+  }, [snapshot, me]);
+
   const summaries = useMemo(() => {
     if (!snapshot) return new Map();
     return computeDaySummaries({
@@ -441,6 +470,34 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
       ),
     [summaries, sortMode, snapshot?.plan.requiredParticipantIds.length]
   );
+
+  const rankedCandidates = useMemo(() => {
+    if (!snapshot) return [];
+    return rankVotingCandidates({
+      summaries,
+      participants: snapshot.participants,
+      votes: snapshot.votes,
+      pollOptions: snapshot.pollOptions,
+      granularity: snapshot.plan.granularity,
+      enabledSlots: snapshot.plan.enabledSlots,
+      filterParticipantIds,
+      requiredParticipantIds: snapshot.plan.requiredParticipantIds,
+      limit: 16,
+      mode: sortMode,
+    });
+  }, [summaries, snapshot, filterParticipantIds, sortMode]);
+
+  const responseProgress = useMemo(() => {
+    if (!snapshot) {
+      return { respondedCount: 0, total: 0, pending: [] as Participant[], pct: 0 };
+    }
+    const respondedIds = new Set(snapshot.availabilities.map((a) => a.participantId));
+    const pending = snapshot.participants.filter((p) => !respondedIds.has(p.id));
+    const total = snapshot.participants.length;
+    const respondedCount = total - pending.length;
+    const pct = total > 0 ? Math.round((respondedCount / total) * 100) : 0;
+    return { respondedCount, total, pending, pct };
+  }, [snapshot]);
 
   const rankedRanges = useMemo(() => {
     if (!snapshot || snapshot.plan.durationDays < 2) return [];
@@ -630,7 +687,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
     showToast(tRef.current.plan.toasts.undone);
   }, [handleCommitAvailability, showToast]);
 
-  async function handleToggleVote(date: string) {
+  async function handleToggleVote(date: string, slot: AvailabilitySlot = 'all') {
     if (!me) {
       setIdentityModalMode('join');
       return;
@@ -639,6 +696,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
       const res = await api.toggleVote(slug, {
         participantId: me.id,
         date,
+        slot,
       });
       setSnapshot(res.snapshot);
       showToast(res.voted ? t.plan.toasts.voteAdded : t.plan.toasts.voteRemoved);
@@ -647,11 +705,12 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
     }
   }
 
-  async function handleNominateDate(date: string, label: string) {
+  async function handleNominateDate(date: string, label: string, slot: AvailabilitySlot = 'all') {
     try {
       const res = await api.nominateDate(slug, {
         participantId: me?.id,
         date,
+        slot,
         label,
       });
       setSnapshot(res.snapshot);
@@ -661,9 +720,9 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
     }
   }
 
-  async function handleRemovePollOption(date: string) {
+  async function handleRemovePollOption(date: string, slot: AvailabilitySlot = 'all') {
     try {
-      const res = await api.removePollOption(slug, date);
+      const res = await api.removePollOption(slug, date, slot);
       setSnapshot(res.snapshot);
       showToast(t.plan.toasts.pollOptionRemoved);
     } catch (err) {
@@ -674,25 +733,56 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
   async function handleConfirmDate(
     date: string | null,
     time: string | null,
-    opts?: { endDate?: string | null; durationMinutes?: number; timezone?: string | null }
+    opts?: {
+      endDate?: string | null;
+      slot?: SpecificSlot | null;
+      durationMinutes?: number;
+      timezone?: string | null;
+    }
   ) {
     try {
+      const confirmedSlot = date ? (opts?.slot ?? null) : null;
       const res = await api.updatePlan(slug, {
         confirmedDate: date,
         confirmedEndDate: opts?.endDate ?? null,
+        confirmedSlot,
         confirmedTime: time,
         ...(opts?.durationMinutes ? { confirmedDurationMinutes: opts.durationMinutes } : {}),
         ...(opts?.timezone !== undefined ? { confirmedTimezone: opts.timezone } : {}),
       });
       setSnapshot(res.snapshot);
+      const slotPart = confirmedSlot ? ` · ${getSlotMeta(confirmedSlot, language).label}` : '';
       showToast(
         date
-          ? t.plan.toasts.dateConfirmed(formatDateRange(date, opts?.endDate, language))
+          ? t.plan.toasts.dateConfirmed(`${formatDateRange(date, opts?.endDate, language)}${slotPart}`)
           : t.plan.toasts.dateReopened
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : t.plan.toasts.confirmErr, 'err');
     }
+  }
+
+  async function handleRemindPending() {
+    if (!snapshot || responseProgress.pending.length === 0) return;
+    const names = responseProgress.pending.map((p) => p.name).join(', ');
+    const shareUrl = `${window.location.origin}/e/${encodeURIComponent(snapshot.plan.slug)}`;
+    const text = t.plan.remindPendingMessage(
+      names,
+      responseProgress.pending.length,
+      snapshot.plan.title,
+      shareUrl
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    showToast(t.plan.toasts.reminderCopied);
   }
 
   async function handleToggleVotingOpen() {
@@ -812,8 +902,11 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
 
   function handleDownloadIcs() {
     if (!snapshot?.plan.confirmedDate) return;
+    const confirmedSlotLabel = snapshot.plan.confirmedSlot
+      ? ` (${getSlotMeta(snapshot.plan.confirmedSlot, language).label})`
+      : '';
     const ics = buildIcsContent({
-      title: `${snapshot.plan.emoji} ${snapshot.plan.title}`,
+      title: `${snapshot.plan.emoji} ${snapshot.plan.title}${confirmedSlotLabel}`,
       description: snapshot.plan.description,
       location: snapshot.plan.location,
       date: snapshot.plan.confirmedDate,
@@ -1041,6 +1134,63 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
     );
   })();
 
+  const confirmedSlotMeta = plan.confirmedSlot ? getSlotMeta(plan.confirmedSlot, language) : null;
+  const confirmedCalendarTitle = confirmedSlotMeta
+    ? `${plan.emoji} ${plan.title} (${confirmedSlotMeta.label})`
+    : `${plan.emoji} ${plan.title}`;
+
+  const responseProgressBar =
+    responseProgress.total > 0 && !plan.confirmedDate ? (
+      <div
+        data-testid="response-progress"
+        className="rounded-2xl border border-stone-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/85 px-3.5 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5"
+      >
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-bold text-stone-800 dark:text-slate-100 tabular-nums">
+              {t.plan.progressLabel(responseProgress.respondedCount, responseProgress.total)}
+            </span>
+            {responseProgress.pending.length === 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <Check className="h-3 w-3" />
+                {t.plan.progressAllDone}
+              </span>
+            ) : (
+              <span className="text-[11px] text-stone-500 dark:text-slate-400 truncate max-w-[280px] sm:max-w-md">
+                {t.plan.progressPendingNames(
+                  responseProgress.pending.map((p) => p.name).join(', ')
+                )}
+              </span>
+            )}
+          </div>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={responseProgress.total}
+            aria-valuenow={responseProgress.respondedCount}
+            aria-label={t.plan.progressLabel(responseProgress.respondedCount, responseProgress.total)}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200/80 dark:bg-slate-800"
+          >
+            <div
+              style={{ width: `${responseProgress.pct}%` }}
+              className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-300"
+            />
+          </div>
+        </div>
+        {responseProgress.pending.length > 0 && (
+          <button
+            type="button"
+            data-testid="remind-pending-btn"
+            onClick={() => void handleRemindPending()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 px-3 py-1.5 text-xs font-bold text-amber-900 dark:text-amber-200 transition cursor-pointer"
+          >
+            <BellRing className="h-3.5 w-3.5" />
+            <span>{t.plan.remindPendingBtn}</span>
+          </button>
+        )}
+      </div>
+    ) : null;
+
   const confirmedBanner = plan.confirmedDate ? (
     <div className="rounded-3xl border border-amber-300 dark:border-amber-700/70 bg-gradient-to-r from-amber-50 via-emerald-50/70 to-teal-50 dark:from-amber-950/50 dark:via-emerald-950/35 dark:to-teal-950/40 p-4 sm:p-5 shadow-sm flex flex-wrap items-center justify-between gap-4 animate-fade-up">
       <div className="flex items-center gap-3.5">
@@ -1051,9 +1201,14 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
           <p className="text-xs font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-300">
             {t.plan.confirmedBadge}
           </p>
-          <p className="font-display text-lg sm:text-xl font-extrabold text-stone-900 dark:text-white">
-            {formatDateRange(plan.confirmedDate, plan.confirmedEndDate, language)}
-            {plan.confirmedTime ? ` · ${plan.confirmedTime}` : ''}
+          <p className="font-display text-lg sm:text-xl font-extrabold text-stone-900 dark:text-white flex flex-wrap items-center gap-x-1.5">
+            <span>{formatDateRange(plan.confirmedDate, plan.confirmedEndDate, language)}</span>
+            {confirmedSlotMeta && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-200/80 dark:bg-amber-900/70 px-2.5 py-0.5 text-xs font-extrabold text-amber-950 dark:text-amber-100 align-middle">
+                {confirmedSlotMeta.emoji} {confirmedSlotMeta.label}
+              </span>
+            )}
+            {plan.confirmedTime ? <span>· {plan.confirmedTime}</span> : null}
           </p>
         </div>
       </div>
@@ -1061,7 +1216,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
       <div className="flex flex-wrap items-center gap-2">
         <a
           href={buildGoogleCalendarUrl({
-            title: `${plan.emoji} ${plan.title}`,
+            title: confirmedCalendarTitle,
             description: plan.description,
             location: plan.location,
             date: plan.confirmedDate,
@@ -1089,6 +1244,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
           type="button"
           onClick={async () => {
             try {
+              const { downloadOrShareInviteCard } = await import('../lib/inviteCard');
               await downloadOrShareInviteCard({
                 plan,
                 participants,
@@ -1164,6 +1320,12 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
     />
   );
 
+  const lazyPanelFallback = (
+    <div className="rounded-3xl border border-stone-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-8 text-center text-xs font-medium text-stone-400 dark:text-slate-500">
+      {t.plan.loading}
+    </div>
+  );
+
   const renderVoting = (compact: boolean, onSelect: (d: string) => void = focusDate) => (
     <VotingPanel
       compact={compact}
@@ -1172,6 +1334,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
       me={me}
       isAdmin={isAdmin}
       rankedDates={rankedDates}
+      rankedCandidates={rankedCandidates}
       rankedRanges={rankedRanges}
       sortMode={sortMode}
       onChangeSortMode={setSortMode}
@@ -1190,179 +1353,184 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
   );
 
   const renderMatrix = (onSelect: (d: string) => void = focusDate) => (
-    <ComparisonMatrix
-      participants={participants}
-      me={me}
-      granularity={plan.granularity}
-      enabledSlots={plan.enabledSlots}
-      onlineParticipantIds={onlineSet}
-      requiredParticipantIds={plan.requiredParticipantIds}
-      availabilities={availabilities}
-      rankedDates={rankedDates}
-      confirmedDate={plan.confirmedDate}
-      selectedDate={selectedDate}
-      votingOpen={votingOpenEffective}
-      blindVotingHidden={Boolean(blindVoteStats?.hidden)}
-      onSelectDate={onSelect}
-      onToggleVote={handleToggleVote}
-      onCycleMyStatus={(date, nextStatus) =>
-        handleCommitAvailability(
-          dayAvailabilityChanges(date, nextStatus, plan.granularity, undefined, plan.enabledSlots)
-        )
-      }
-      onCycleMySlotStatus={(date, slot, nextStatus) =>
-        handleCommitAvailability([{ date, slot, status: nextStatus }])
-      }
-      myVotedDates={myVotedDates}
-    />
+    <Suspense fallback={lazyPanelFallback}>
+      <ComparisonMatrix
+        participants={participants}
+        me={me}
+        granularity={plan.granularity}
+        enabledSlots={plan.enabledSlots}
+        onlineParticipantIds={onlineSet}
+        requiredParticipantIds={plan.requiredParticipantIds}
+        availabilities={availabilities}
+        rankedDates={rankedDates}
+        confirmedDate={plan.confirmedDate}
+        selectedDate={selectedDate}
+        votingOpen={votingOpenEffective}
+        blindVotingHidden={Boolean(blindVoteStats?.hidden)}
+        onSelectDate={onSelect}
+        onToggleVote={handleToggleVote}
+        onCycleMyStatus={(date, nextStatus) =>
+          handleCommitAvailability(
+            dayAvailabilityChanges(date, nextStatus, plan.granularity, undefined, plan.enabledSlots)
+          )
+        }
+        onCycleMySlotStatus={(date, slot, nextStatus) =>
+          handleCommitAvailability([{ date, slot, status: nextStatus }])
+        }
+        myVotedDates={myVotedDates}
+        myVotedKeys={myVotedKeys}
+      />
+    </Suspense>
   );
 
   const renderLogistics = (section: LogisticsSection) => (
-    <PlanLogisticsPanel
-      section={section}
-      participants={participants}
-      me={me}
-      isAdmin={isAdmin}
-      subPolls={subPolls}
-      checklist={checklist}
-      carpools={carpools}
-      onCreateSubPoll={async (category: SubPollCategory, question, initialOptions) => {
-        try {
-          const res = await api.createSubPoll(slug, {
-            participantId: me?.id,
-            category,
-            question,
-            initialOptions,
-          });
-          setSnapshot(res.snapshot);
-          showToast(t.plan.toasts.pollCreated);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
-          throw err;
-        }
-      }}
-      onAddSubPollOption={async (pollId, title, url, estimatedCost) => {
-        try {
-          const res = await api.addSubPollOption(slug, pollId, {
-            participantId: me?.id,
-            title,
-            url,
-            estimatedCost,
-          });
-          setSnapshot(res.snapshot);
-          showToast(t.plan.toasts.optionAdded);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
-          throw err;
-        }
-      }}
-      onToggleSubPollVote={async (pollId, optionId) => {
-        if (!me) return;
-        try {
-          const res = await api.toggleSubPollVote(slug, pollId, {
-            participantId: me.id,
-            optionId,
-          });
-          setSnapshot(res.snapshot);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.voteErr, 'err');
-        }
-      }}
-      onSetSubPollWinner={async (pollId, winnerOptionId) => {
-        try {
-          const res = await api.setSubPollWinner(slug, pollId, winnerOptionId);
-          setSnapshot(res.snapshot);
-          showToast(winnerOptionId ? t.plan.toasts.winnerSet : t.plan.toasts.winnerCleared);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
-        }
-      }}
-      onDeleteSubPoll={async (pollId) => {
-        try {
-          const res = await api.deleteSubPoll(slug, pollId);
-          setSnapshot(res.snapshot);
-          showToast(t.plan.toasts.pollDeleted);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.deleteErr, 'err');
-        }
-      }}
-      onAddChecklistItem={async (title, assignToMe) => {
-        try {
-          const res = await api.addChecklistItem(slug, {
-            participantId: me?.id,
-            title,
-            assignedTo: assignToMe ? me?.id ?? null : null,
-          });
-          setSnapshot(res.snapshot);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
-          throw err;
-        }
-      }}
-      onUpdateChecklistItem={async (itemId, updates) => {
-        try {
-          const res = await api.updateChecklistItem(slug, itemId, updates);
-          setSnapshot(res.snapshot);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
-        }
-      }}
-      onDeleteChecklistItem={async (itemId) => {
-        try {
-          const res = await api.deleteChecklistItem(slug, itemId);
-          setSnapshot(res.snapshot);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.deleteErr, 'err');
-        }
-      }}
-      onAddCarpool={async (origin, seatsTotal, departureTime, notes) => {
-        if (!me) return;
-        try {
-          const res = await api.addCarpoolRide(slug, {
-            driverId: me.id,
-            origin,
-            seatsTotal,
-            departureTime,
-            notes,
-          });
-          setSnapshot(res.snapshot);
-          showToast(t.plan.toasts.carPublished);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
-          throw err;
-        }
-      }}
-      onUpdateCarpool={async (rideId, updates) => {
-        try {
-          const res = await api.updateCarpoolRide(slug, rideId, updates);
-          setSnapshot(res.snapshot);
-          showToast(t.plan.toasts.carUpdated);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
-          throw err;
-        }
-      }}
-      onToggleCarpoolSeat={async (rideId) => {
-        if (!me) return;
-        try {
-          const res = await api.toggleCarpoolSeat(slug, rideId, me.id);
-          setSnapshot(res.snapshot);
-          showToast(res.joined ? t.plan.toasts.seatReserved : t.plan.toasts.seatReleased);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.seatReserveErr, 'err');
-        }
-      }}
-      onDeleteCarpool={async (rideId) => {
-        try {
-          const res = await api.deleteCarpoolRide(slug, rideId);
-          setSnapshot(res.snapshot);
-          showToast(t.plan.toasts.carDeleted);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : t.plan.toasts.deleteErr, 'err');
-        }
-      }}
-      onRequireIdentity={requireIdentity}
-    />
+    <Suspense fallback={lazyPanelFallback}>
+      <PlanLogisticsPanel
+        section={section}
+        participants={participants}
+        me={me}
+        isAdmin={isAdmin}
+        subPolls={subPolls}
+        checklist={checklist}
+        carpools={carpools}
+        onCreateSubPoll={async (category: SubPollCategory, question, initialOptions) => {
+          try {
+            const res = await api.createSubPoll(slug, {
+              participantId: me?.id,
+              category,
+              question,
+              initialOptions,
+            });
+            setSnapshot(res.snapshot);
+            showToast(t.plan.toasts.pollCreated);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
+            throw err;
+          }
+        }}
+        onAddSubPollOption={async (pollId, title, url, estimatedCost) => {
+          try {
+            const res = await api.addSubPollOption(slug, pollId, {
+              participantId: me?.id,
+              title,
+              url,
+              estimatedCost,
+            });
+            setSnapshot(res.snapshot);
+            showToast(t.plan.toasts.optionAdded);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
+            throw err;
+          }
+        }}
+        onToggleSubPollVote={async (pollId, optionId) => {
+          if (!me) return;
+          try {
+            const res = await api.toggleSubPollVote(slug, pollId, {
+              participantId: me.id,
+              optionId,
+            });
+            setSnapshot(res.snapshot);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.voteErr, 'err');
+          }
+        }}
+        onSetSubPollWinner={async (pollId, winnerOptionId) => {
+          try {
+            const res = await api.setSubPollWinner(slug, pollId, winnerOptionId);
+            setSnapshot(res.snapshot);
+            showToast(winnerOptionId ? t.plan.toasts.winnerSet : t.plan.toasts.winnerCleared);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
+          }
+        }}
+        onDeleteSubPoll={async (pollId) => {
+          try {
+            const res = await api.deleteSubPoll(slug, pollId);
+            setSnapshot(res.snapshot);
+            showToast(t.plan.toasts.pollDeleted);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.deleteErr, 'err');
+          }
+        }}
+        onAddChecklistItem={async (title, assignToMe) => {
+          try {
+            const res = await api.addChecklistItem(slug, {
+              participantId: me?.id,
+              title,
+              assignedTo: assignToMe ? me?.id ?? null : null,
+            });
+            setSnapshot(res.snapshot);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
+            throw err;
+          }
+        }}
+        onUpdateChecklistItem={async (itemId, updates) => {
+          try {
+            const res = await api.updateChecklistItem(slug, itemId, updates);
+            setSnapshot(res.snapshot);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
+          }
+        }}
+        onDeleteChecklistItem={async (itemId) => {
+          try {
+            const res = await api.deleteChecklistItem(slug, itemId);
+            setSnapshot(res.snapshot);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.deleteErr, 'err');
+          }
+        }}
+        onAddCarpool={async (origin, seatsTotal, departureTime, notes) => {
+          if (!me) return;
+          try {
+            const res = await api.addCarpoolRide(slug, {
+              driverId: me.id,
+              origin,
+              seatsTotal,
+              departureTime,
+              notes,
+            });
+            setSnapshot(res.snapshot);
+            showToast(t.plan.toasts.carPublished);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
+            throw err;
+          }
+        }}
+        onUpdateCarpool={async (rideId, updates) => {
+          try {
+            const res = await api.updateCarpoolRide(slug, rideId, updates);
+            setSnapshot(res.snapshot);
+            showToast(t.plan.toasts.carUpdated);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
+            throw err;
+          }
+        }}
+        onToggleCarpoolSeat={async (rideId) => {
+          if (!me) return;
+          try {
+            const res = await api.toggleCarpoolSeat(slug, rideId, me.id);
+            setSnapshot(res.snapshot);
+            showToast(res.joined ? t.plan.toasts.seatReserved : t.plan.toasts.seatReleased);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.seatReserveErr, 'err');
+          }
+        }}
+        onDeleteCarpool={async (rideId) => {
+          try {
+            const res = await api.deleteCarpoolRide(slug, rideId);
+            setSnapshot(res.snapshot);
+            showToast(t.plan.toasts.carDeleted);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t.plan.toasts.deleteErr, 'err');
+          }
+        }}
+        onRequireIdentity={requireIdentity}
+      />
+    </Suspense>
   );
 
   const renderDayInspector = (variant: 'card' | 'sheet') => (
@@ -1381,6 +1549,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
       myNote={selectedDate ? myNotesByDate.get(selectedDate) ?? '' : ''}
       mySlotAvailabilityMap={mySlotAvailabilityMap}
       hasVoted={selectedDate ? myVotedDates.has(selectedDate) : false}
+      myVotedKeys={myVotedKeys}
       votingOpen={votingOpenEffective}
       comments={comments}
       onSetMyStatus={(d, st, slot = 'all', note) =>
@@ -1534,32 +1703,41 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
         onLeavePlan={handleLeavePlan}
       />
 
-      {/* Organizer Settings Modal */}
-      <PlanSettingsModal
-        open={settingsModalOpen}
-        onClose={() => setSettingsModalOpen(false)}
-        plan={plan}
-        participants={participants}
-        onSave={handleSaveSettings}
-        onExtendExpiration={handleExtendExpiration}
-        onExportBackup={handleExportBackup}
-        onRemoveParticipant={handleRemoveParticipant}
-        onDeletePlan={handleDeletePlan}
-      />
+      {/* Organizer Settings Modal (lazy-loaded) */}
+      {settingsModalOpen && (
+        <Suspense fallback={null}>
+          <PlanSettingsModal
+            open={settingsModalOpen}
+            onClose={() => setSettingsModalOpen(false)}
+            plan={plan}
+            participants={participants}
+            onSave={handleSaveSettings}
+            onExtendExpiration={handleExtendExpiration}
+            onExportBackup={handleExportBackup}
+            onRemoveParticipant={handleRemoveParticipant}
+            onDeletePlan={handleDeletePlan}
+          />
+        </Suspense>
+      )}
 
-      {/* Share + QR + PNG + Smart Nudge + Multi-device Modal */}
-      <ShareModal
-        open={shareModalOpen}
-        onClose={() => setShareModalOpen(false)}
-        plan={plan}
-        participants={participants}
-        availabilities={availabilities}
-        votes={votes}
-        rsvps={rsvps}
-        topDates={rankedDates}
-        hasSession={Boolean(me)}
-        onToast={(msg) => showToast(msg)}
-      />
+      {/* Share + QR + PNG + Smart Nudge + Multi-device Modal (lazy-loaded) */}
+      {shareModalOpen && (
+        <Suspense fallback={null}>
+          <ShareModal
+            open={shareModalOpen}
+            onClose={() => setShareModalOpen(false)}
+            plan={plan}
+            participants={participants}
+            availabilities={availabilities}
+            votes={votes}
+            rsvps={rsvps}
+            topDates={rankedDates}
+            topCandidates={rankedCandidates}
+            hasSession={Boolean(me)}
+            onToast={(msg) => showToast(msg)}
+          />
+        </Suspense>
+      )}
     </>
   );
 
@@ -1744,6 +1922,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
               : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]'
           }`}
         >
+          <StorageWarningBanner />
           {expiryBanner}
 
           {/* ---- Dates ---- */}
@@ -1764,6 +1943,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
                     </span>
                     <span className="block truncate font-display text-sm font-extrabold">
                       {formatDateRange(plan.confirmedDate, plan.confirmedEndDate, language)}
+                      {confirmedSlotMeta ? ` · ${confirmedSlotMeta.emoji} ${confirmedSlotMeta.label}` : ''}
                       {plan.confirmedTime ? ` · ${plan.confirmedTime}` : ''}
                     </span>
                   </span>
@@ -1788,13 +1968,20 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
                     <span className="min-w-0 flex-1 truncate text-sm">
                       <span className="font-bold">
                         {(() => {
-                          const parts = formatDateShortParts(topDate.date, language);
-                          return `${parts.weekday.charAt(0)}${parts.weekday.slice(1).toLowerCase()} ${parts.day} ${parts.month.charAt(0)}${parts.month.slice(1).toLowerCase()}`;
+                          const topCand = rankedCandidates[0];
+                          const dateStr = topCand?.date ?? topDate.date;
+                          const parts = formatDateShortParts(dateStr, language);
+                          const base = `${parts.weekday.charAt(0)}${parts.weekday.slice(1).toLowerCase()} ${parts.day} ${parts.month.charAt(0)}${parts.month.slice(1).toLowerCase()}`;
+                          if (topCand && isSpecificSlot(topCand.slot)) {
+                            const sm = getSlotMeta(topCand.slot, language);
+                            return `${base} · ${sm.emoji} ${sm.label}`;
+                          }
+                          return base;
                         })()}
                       </span>
                       <span className="text-stone-500 dark:text-slate-400">
                         {' · '}
-                        {t.mobile.topPillFree(topDate.yes.length, activeCount)}
+                        {t.mobile.topPillFree(rankedCandidates[0]?.yes.length ?? topDate.yes.length, activeCount)}
                       </span>
                     </span>
                     <span className="shrink-0 text-xs font-bold text-teal-700 dark:text-teal-300">
@@ -1804,6 +1991,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
                 )
               )}
 
+              {responseProgressBar}
               {renderCalendar(true)}
             </>
           )}
@@ -1812,7 +2000,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
           {mobileTab === 'voting' && (
             <>
               {segmented(voteMode, setVoteMode, [
-                { id: 'ranking', label: t.mobile.voteModeRanking, count: rankedDates.length },
+                { id: 'ranking', label: t.mobile.voteModeRanking, count: rankedCandidates.length },
                 { id: 'matrix', label: t.mobile.voteModeMatrix },
               ])}
               {voteMode === 'ranking' ? (
@@ -2330,6 +2518,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
       </header>
 
       <main className="mx-auto max-w-7xl px-4 pt-5 sm:px-6 space-y-5">
+        <StorageWarningBanner />
         {expiryBanner}
         {plan.description && (
           <p className="text-sm text-stone-600 dark:text-slate-300 max-w-3xl leading-relaxed">
@@ -2389,6 +2578,9 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
             </button>
           </div>
         )}
+
+        {/* Q4: Compact response progress bar + 1-tap pending reminder */}
+        {responseProgressBar}
 
         {/* View Switcher Tabs */}
         <div className="flex items-center justify-between gap-3 overflow-x-auto pb-1">

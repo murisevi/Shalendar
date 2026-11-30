@@ -19,8 +19,15 @@ import type {
   Plan,
   RsvpEntry,
   VoteEntry,
+  VotingCandidate,
 } from '../../shared/types';
-import { formatDateLong, formatDateRange, isVotingEffectivelyOpen } from '../../shared/dates';
+import {
+  formatDateLong,
+  formatDateRange,
+  getSlotMeta,
+  isSpecificSlot,
+  isVotingEffectivelyOpen,
+} from '../../shared/dates';
 import { buildDeviceTransferUrl } from '../lib/storage';
 import { downloadOrShareInviteCard } from '../lib/inviteCard';
 import { useI18n } from '../lib/i18n';
@@ -34,6 +41,7 @@ interface ShareModalProps {
   votes: VoteEntry[];
   rsvps: RsvpEntry[];
   topDates: DaySummary[];
+  topCandidates?: VotingCandidate[];
   hasSession: boolean;
   onToast?: (msg: string) => void;
 }
@@ -63,6 +71,7 @@ export function ShareModal({
   votes,
   rsvps,
   topDates,
+  topCandidates,
   hasSession,
   onToast,
 }: ShareModalProps) {
@@ -114,16 +123,45 @@ export function ShareModal({
 
   if (!open) return null;
 
+  const confirmedSlotSuffix = plan.confirmedSlot
+    ? (() => {
+        const meta = getSlotMeta(plan.confirmedSlot, language);
+        return ` · ${meta.emoji} ${meta.label}`;
+      })()
+    : '';
+
   const blocks: string[] = [];
   if (plan.confirmedDate) {
     blocks.push(t.share.msgConfirmedHeader(plan.title));
-    const dateLabel = plan.confirmedEndDate
-      ? formatDateRange(plan.confirmedDate, plan.confirmedEndDate, language)
-      : formatDateLong(plan.confirmedDate, language);
+    const dateLabel =
+      (plan.confirmedEndDate
+        ? formatDateRange(plan.confirmedDate, plan.confirmedEndDate, language)
+        : formatDateLong(plan.confirmedDate, language)) + confirmedSlotSuffix;
     blocks.push(t.share.msgWhen(dateLabel, plan.confirmedTime));
     if (plan.location) blocks.push(t.share.msgLocation(plan.location));
     blocks.push('');
     blocks.push(t.share.msgConfirmedCta);
+    blocks.push(shareUrl);
+  } else if (topCandidates && topCandidates.length > 0) {
+    blocks.push(t.share.msgTopHeader(plan.title));
+    if (plan.location) blocks.push(t.share.msgLocation(plan.location));
+    blocks.push('');
+    blocks.push(t.share.msgBestDaysTitle(t.common.people(participants.length)));
+    topCandidates.slice(0, 3).forEach((c, i) => {
+      const slotPart = isSpecificSlot(c.slot)
+        ? (() => {
+            const meta = getSlotMeta(c.slot, language);
+            return ` · ${meta.emoji} ${meta.label}`;
+          })()
+        : '';
+      const voteInfo =
+        !plan.blindVoting && c.votes.length > 0 ? ` · ${t.common.votes(c.votes.length)}` : '';
+      blocks.push(
+        t.share.msgDayRow(i + 1, `${formatDateLong(c.date, language)}${slotPart}`, c.yes.length, voteInfo)
+      );
+    });
+    blocks.push('');
+    blocks.push(t.share.msgOpenCta);
     blocks.push(shareUrl);
   } else if (topDates.length > 0) {
     blocks.push(t.share.msgTopHeader(plan.title));
@@ -157,7 +195,7 @@ export function ShareModal({
     ? t.share.nudgeConfirmed(
         nudgeNames,
         plan.title,
-        formatDateRange(plan.confirmedDate, plan.confirmedEndDate, language),
+        `${formatDateRange(plan.confirmedDate, plan.confirmedEndDate, language)}${confirmedSlotSuffix}`,
         shareUrl
       )
     : t.share.nudgeOpen(nudgeNames, plan.title, shareUrl);

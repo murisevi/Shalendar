@@ -23,7 +23,12 @@ import type {
   PlanGranularity,
   SpecificSlot,
 } from '../../shared/types';
-import { formatDateLong, getPlanTimeSlots, isSlotGranularity } from '../../shared/dates';
+import {
+  formatDateLong,
+  getPlanTimeSlots,
+  isSlotGranularity,
+  makeVoteKey,
+} from '../../shared/dates';
 import { getHolidayInfo } from '../../shared/holidays';
 import { useI18n } from '../lib/i18n';
 import { Avatar } from './Avatar';
@@ -42,6 +47,7 @@ interface DayInspectorProps {
   myNote: string;
   mySlotAvailabilityMap: Map<string, AvailabilityStatus>;
   hasVoted: boolean;
+  myVotedKeys?: Set<string>;
   votingOpen: boolean;
   comments: CommentEntry[];
   onSetMyStatus: (
@@ -52,7 +58,7 @@ interface DayInspectorProps {
   ) => void;
   onSetMyDayStatus: (date: string, status: AvailabilityStatus | null, note?: string) => void;
   onSaveMyNote: (date: string, note: string) => void;
-  onToggleVote: (date: string) => void;
+  onToggleVote: (date: string, slot?: AvailabilitySlot) => void;
   onAddComment: (date: string, body: string) => void;
   onDeleteComment?: (commentId: string) => void;
   isAdmin?: boolean;
@@ -75,6 +81,7 @@ export function DayInspector({
   myNote,
   mySlotAvailabilityMap,
   hasVoted,
+  myVotedKeys,
   votingOpen,
   comments,
   onSetMyStatus,
@@ -143,6 +150,11 @@ export function DayInspector({
   const activeSlotMeta = effectiveInspectedSlot
     ? planSlots.find((s) => s.id === effectiveInspectedSlot) ?? null
     : null;
+  const voteTargetSlot: AvailabilitySlot =
+    useSlots && effectiveInspectedSlot ? effectiveInspectedSlot : 'all';
+  const activeHasVoted = myVotedKeys
+    ? myVotedKeys.has(makeVoteKey(date, voteTargetSlot))
+    : hasVoted;
 
   const yes = activeSlotSummary ? activeSlotSummary.yes : summary?.yes ?? [];
   const maybe = activeSlotSummary ? activeSlotSummary.maybe : summary?.maybe ?? [];
@@ -247,18 +259,26 @@ export function DayInspector({
               onRequireIdentity();
               return;
             }
-            onToggleVote(date);
+            onToggleVote(date, voteTargetSlot);
           }}
           className={`inline-flex shrink-0 items-center gap-1 border font-bold transition cursor-pointer disabled:opacity-50 ${
             isSheet ? 'rounded-2xl px-3.5 py-2.5 text-sm' : 'rounded-xl px-3 py-1.5 text-xs'
           } ${
-            hasVoted
+            activeHasVoted
               ? 'border-amber-400 bg-amber-400 text-amber-950 shadow-xs'
               : 'border-stone-200 dark:border-slate-700 hover:border-amber-400 hover:text-amber-700 dark:hover:text-amber-300'
           }`}
         >
-          <Star className={`h-3.5 w-3.5 ${hasVoted ? 'fill-current' : ''}`} />
-          <span>{hasVoted ? t.inspector.votedBtn : t.inspector.voteDayBtn}</span>
+          <Star className={`h-3.5 w-3.5 ${activeHasVoted ? 'fill-current' : ''}`} />
+          <span>
+            {activeSlotMeta
+              ? activeHasVoted
+                ? t.inspector.votedSlotBtn(activeSlotMeta.label)
+                : t.inspector.voteSlotBtn(activeSlotMeta.label)
+              : activeHasVoted
+                ? t.inspector.votedBtn
+                : t.inspector.voteDayBtn}
+          </span>
         </button>
       </div>
 
@@ -415,6 +435,7 @@ export function DayInspector({
             <div className="flex flex-wrap gap-1">
               {planSlots.map((slot) => {
                 const sCount = summary?.slots?.[slot.id]?.yes.length ?? 0;
+                const sVotes = summary?.slots?.[slot.id]?.votes?.length ?? 0;
                 const active = effectiveInspectedSlot === slot.id;
                 return (
                   <button
@@ -430,6 +451,11 @@ export function DayInspector({
                     <span>{slot.emoji}</span>
                     <span>{slot.label}</span>
                     <span className="tabular-nums opacity-75">({sCount})</span>
+                    {sVotes > 0 && (
+                      <span className="tabular-nums text-[10px] font-bold text-amber-600 dark:text-amber-300">
+                        ★{sVotes}
+                      </span>
+                    )}
                   </button>
                 );
               })}

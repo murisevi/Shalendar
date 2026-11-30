@@ -27,6 +27,7 @@ describe.each(['SQLite', 'PostgreSQL'] as const)('QA regressions: %s', (driver) 
       pg = new PGlite();
       await pg.exec(fs.readFileSync(new URL('../server/persistence/migrations/001_initial_schema.sql', import.meta.url), 'utf8'));
       await pg.exec(fs.readFileSync(new URL('../server/persistence/migrations/002_meal_slots.sql', import.meta.url), 'utf8'));
+      await pg.exec(fs.readFileSync(new URL('../server/persistence/migrations/003_oleada_3b.sql', import.meta.url), 'utf8'));
       const pool: PgPoolLike = {
         async query<T>(sql: string, values?: readonly unknown[]) {
           const result = await pg!.query<T>(sql, values ? [...values] : []);
@@ -241,8 +242,13 @@ describe.each(['SQLite', 'PostgreSQL'] as const)('QA regressions: %s', (driver) 
     for (const pin of ['1', '12', '123', ' 12 ', '1234567890123']) {
       expect((await req(path, 'PATCH', { pin }, f.auth)).status).toBe(400);
     }
-    expect((await req(f.base + '/participants/claim', 'POST', { name: 'Owner', pin: '1234' })).status).toBe(200);
-    expect((await req(path, 'PATCH', { pin: '' }, f.auth)).data.participant.hasPin).toBe(false);
+    const claimed = await req(f.base + '/participants/claim', 'POST', { name: 'Owner', pin: '1234' });
+    expect(claimed.status).toBe(200);
+    expect(claimed.data.participantToken).toBeTruthy();
+    expect(claimed.data.participantToken).not.toBe(f.auth['X-Participant-Token']);
+    const claimedAuth = { 'X-Participant-Token': claimed.data.participantToken as string };
+    expect((await req(path, 'PATCH', { pin: '' }, f.auth)).status).toBe(403);
+    expect((await req(path, 'PATCH', { pin: '' }, claimedAuth)).data.participant.hasPin).toBe(false);
     expect((await req(f.base + '/participants/claim', 'POST', { name: 'Owner', pin: '1234' })).status).toBe(401);
   });
 

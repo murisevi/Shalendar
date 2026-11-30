@@ -36,6 +36,10 @@ export interface Translations {
     friendsJoined: (n: number) => string;
     hours: (n: number) => string;
   };
+  storageWarning: {
+    temporaryBanner: string;
+    dismissAria: string;
+  };
   home: {
     viewLiveDemo: string;
     heroTitleLead: string;
@@ -52,6 +56,13 @@ export interface Translations {
     demoExplore: string;
     formTitle: string;
     formSubtitle: string;
+    templatesLabel: string;
+    templates: {
+      meal: string;
+      getaway: string;
+      sport: string;
+      meeting: string;
+    };
     planIconLabel: string;
     planTitleLabel: string;
     planTitlePlaceholder: string;
@@ -63,6 +74,9 @@ export interface Translations {
     showAdvanced: string;
     descriptionLabel: string;
     descriptionPlaceholder: string;
+    startMonthLabel: string;
+    endMonthLabel: string;
+    errMonthOrder: string;
     calendarModeLabel: string;
     modeDays: string;
     modeMeals: string;
@@ -141,6 +155,11 @@ export interface Translations {
     groupNotesEmpty: string;
     groupNotePlaceholder: string;
     publishNoteAria: string;
+    progressLabel: (responded: number, total: number) => string;
+    progressAllDone: string;
+    progressPendingNames: (names: string) => string;
+    remindPendingBtn: string;
+    remindPendingMessage: (names: string, count: number, title: string, url: string) => string;
     toasts: {
       sessionRestored: (name: string) => string;
       welcomeNew: (name: string) => string;
@@ -188,6 +207,7 @@ export interface Translations {
       seatReleased: string;
       seatReserveErr: string;
       carDeleted: string;
+      reminderCopied: string;
     };
   };
   calendar: {
@@ -213,6 +233,9 @@ export interface Translations {
     clearMonth: string;
     prevMonthAria: string;
     nextMonthAria: string;
+    monthActivityTooltip: (count: number) => string;
+    prevMonthActivityTooltip: (count: number) => string;
+    nextMonthActivityTooltip: (count: number) => string;
     today: string;
     weekdayColumnTitle: (wd: string) => string;
     cellAriaLabel: (params: {
@@ -245,6 +268,8 @@ export interface Translations {
     holidayTag: (name: string) => string;
     votedBtn: string;
     voteDayBtn: string;
+    voteSlotBtn: (label: string) => string;
+    votedSlotBtn: (label: string) => string;
     missingRequired: (names: string) => string;
     yesBtn: string;
     maybeBtn: string;
@@ -280,6 +305,9 @@ export interface Translations {
     subtitleUnlimited: string;
     subtitleClosed: string;
     proposeDay: string;
+    proposeOption: string;
+    addCandidateSlotLabel: string;
+    allDayOption: string;
     closeVotingTitle: string;
     reopenVotingTitle: string;
     blindBannerStrong: string;
@@ -426,6 +454,9 @@ export interface Translations {
     fieldTitle: string;
     fieldLocation: string;
     fieldDescription: string;
+    fieldStartMonth: string;
+    fieldEndMonth: string;
+    errMonthOrder: string;
     fieldGranularity: string;
     granularityDay: string;
     granularityMeals: string;
@@ -574,6 +605,11 @@ const ES: Translations = {
     friendsJoined: (n) => `${n} ${n === 1 ? 'amigo apuntado' : 'amigos apuntados'}`,
     hours: (n) => `${n} ${n === 1 ? 'hora' : 'horas'}`,
   },
+  storageWarning: {
+    temporaryBanner:
+      'Almacenamiento temporal activo: los datos se guardan en SQLite efímero y podrían perderse si el servidor se reinicia.',
+    dismissAria: 'Ocultar aviso',
+  },
   home: {
     viewLiveDemo: 'Ver ejemplo en vivo',
     heroTitleLead: 'Encontrar un día para quedar ',
@@ -592,6 +628,13 @@ const ES: Translations = {
     demoExplore: 'Explorar',
     formTitle: 'Crea una nueva quedada',
     formSubtitle: 'Enlace privado listo para compartir en 10 segundos. Sin registros.',
+    templatesLabel: 'Plantillas rápidas',
+    templates: {
+      meal: 'Cena / Comida',
+      getaway: 'Escapada finde',
+      sport: 'Deporte / Quedada',
+      meeting: 'Reunión',
+    },
     planIconLabel: 'Icono del plan',
     planTitleLabel: '¿Qué plan queréis hacer?',
     planTitlePlaceholder: 'Ej: Escapada a la sierra, Cena de viernes, Partida de Catan...',
@@ -604,6 +647,9 @@ const ES: Translations = {
     descriptionLabel: 'Descripción o detalles para el grupo',
     descriptionPlaceholder:
       'Ej: Apuntad los días que tenéis libres este mes y votad vuestro favorito.',
+    startMonthLabel: 'Mes inicial',
+    endMonthLabel: 'Mes final',
+    errMonthOrder: 'El mes final no puede ser anterior al mes inicial.',
     calendarModeLabel: '¿Qué vais a elegir?',
     modeDays: 'Día completo',
     modeMeals: 'Comidas',
@@ -686,6 +732,14 @@ const ES: Translations = {
     groupNotesEmpty: 'Deja un comentario rápido sobre horarios, sitio o ideas para la quedada.',
     groupNotePlaceholder: 'Escribe una nota para todos...',
     publishNoteAria: 'Publicar nota',
+    progressLabel: (responded, total) => `${responded}/${total} han marcado días`,
+    progressAllDone: '¡Todos han marcado días!',
+    progressPendingNames: (names) => `Faltan: ${names}`,
+    remindPendingBtn: 'Recordar pendientes',
+    remindPendingMessage: (names, count, title, url) =>
+      count === 1
+        ? `¡Hola ${names}! 👋 Solo faltas tú por marcar tus días en *${title}*. ¡Son 10 segundos aquí!\n${url}`
+        : `¡Hola ${names}! 👋 Solo faltáis vosotros por marcar días en *${title}*. ¡Son 10 segundos aquí!\n${url}`,
     toasts: {
       sessionRestored: (name) => `Sesión restaurada como ${name}`,
       welcomeNew: (name) => `¡Hola ${name}! Ya puedes pintar tus días y votar.`,
@@ -733,6 +787,7 @@ const ES: Translations = {
       seatReleased: 'Plaza liberada',
       seatReserveErr: 'No se pudo reservar',
       carDeleted: 'Coche eliminado',
+      reminderCopied: 'Recordatorio copiado para WhatsApp',
     },
   },
   calendar: {
@@ -758,6 +813,12 @@ const ES: Translations = {
     clearMonth: 'Limpiar mes',
     prevMonthAria: 'Mes anterior',
     nextMonthAria: 'Mes siguiente',
+    monthActivityTooltip: (count) =>
+      `${count} ${count === 1 ? 'día con actividad' : 'días con actividad'}`,
+    prevMonthActivityTooltip: (count) =>
+      `Meses anteriores · ${count} ${count === 1 ? 'día con actividad' : 'días con actividad'}`,
+    nextMonthActivityTooltip: (count) =>
+      `Meses siguientes · ${count} ${count === 1 ? 'día con actividad' : 'días con actividad'}`,
     today: 'Hoy',
     weekdayColumnTitle: (wd) => `Marcar o quitar todos los ${wd} del mes`,
     cellAriaLabel: ({ date, holidayName, yesCount, maybeCount, voteCount }) =>
@@ -785,6 +846,8 @@ const ES: Translations = {
     holidayTag: (name) => `Festivo: ${name}`,
     votedBtn: 'Votado',
     voteDayBtn: 'Votar día',
+    voteSlotBtn: (label) => `Votar ${label}`,
+    votedSlotBtn: (label) => `Votado · ${label}`,
     missingRequired: (names) => `Aún no confirma (imprescindible): ${names}`,
     yesBtn: 'Puedo',
     maybeBtn: 'Quizá',
@@ -821,6 +884,9 @@ const ES: Translations = {
     subtitleUnlimited: 'Vota todas las fechas que prefieras para desempatar',
     subtitleClosed: 'La votación está cerrada.',
     proposeDay: 'Proponer día',
+    proposeOption: 'Proponer opción',
+    addCandidateSlotLabel: 'Franja / comida',
+    allDayOption: 'Día completo',
     closeVotingTitle: 'Cerrar votación',
     reopenVotingTitle: 'Reabrir votación',
     blindBannerStrong: 'Voto oculto activo:',
@@ -982,6 +1048,9 @@ const ES: Translations = {
     fieldTitle: 'Título',
     fieldLocation: 'Lugar',
     fieldDescription: 'Descripción',
+    fieldStartMonth: 'Mes inicial',
+    fieldEndMonth: 'Mes final',
+    errMonthOrder: 'El mes final no puede ser anterior al mes inicial.',
     fieldGranularity: 'Modo de disponibilidad',
     granularityDay: 'Días completos',
     granularityMeals: 'Comidas (Desayuno / Comida / Merienda / Cena)',
@@ -1138,6 +1207,11 @@ const EN: Translations = {
     friendsJoined: (n) => `${n} ${n === 1 ? 'friend joined' : 'friends joined'}`,
     hours: (n) => `${n} ${n === 1 ? 'hour' : 'hours'}`,
   },
+  storageWarning: {
+    temporaryBanner:
+      'Temporary storage active: data is stored in ephemeral SQLite and may be lost if the server restarts.',
+    dismissAria: 'Dismiss notice',
+  },
   home: {
     viewLiveDemo: 'View live demo',
     heroTitleLead: 'Agreeing on when to meet ',
@@ -1156,6 +1230,13 @@ const EN: Translations = {
     demoExplore: 'Explore',
     formTitle: 'Create a new plan',
     formSubtitle: 'Private link ready to share in 10 seconds. No sign-up required.',
+    templatesLabel: 'Quick templates',
+    templates: {
+      meal: 'Dinner / Lunch',
+      getaway: 'Weekend getaway',
+      sport: 'Sports / Hangout',
+      meeting: 'Meeting',
+    },
     planIconLabel: 'Plan icon',
     planTitleLabel: 'What are you planning?',
     planTitlePlaceholder: 'e.g. Weekend cabin trip, Friday dinner, Board game night...',
@@ -1168,6 +1249,9 @@ const EN: Translations = {
     descriptionLabel: 'Description or details for the group',
     descriptionPlaceholder:
       'e.g. Mark the days you are free this month and vote for your favorite.',
+    startMonthLabel: 'Start month',
+    endMonthLabel: 'End month',
+    errMonthOrder: 'End month cannot be before start month.',
     calendarModeLabel: 'What are you picking?',
     modeDays: 'Full day',
     modeMeals: 'Meals',
@@ -1250,6 +1334,12 @@ const EN: Translations = {
     groupNotesEmpty: 'Leave a quick note about times, venue, or ideas for the plan.',
     groupNotePlaceholder: 'Write a note for everyone...',
     publishNoteAria: 'Post note',
+    progressLabel: (responded, total) => `${responded}/${total} marked days`,
+    progressAllDone: 'Everyone marked their days!',
+    progressPendingNames: (names) => `Waiting on: ${names}`,
+    remindPendingBtn: 'Remind pending',
+    remindPendingMessage: (names, _count, title, url) =>
+      `Hey ${names}! 👋 We're just waiting on you to mark your available days in *${title}*. Takes 10 seconds here:\n${url}`,
     toasts: {
       sessionRestored: (name) => `Session restored as ${name}`,
       welcomeNew: (name) => `Hi ${name}! You can now paint your days and vote.`,
@@ -1297,6 +1387,7 @@ const EN: Translations = {
       seatReleased: 'Seat released',
       seatReserveErr: 'Could not reserve seat',
       carDeleted: 'Ride deleted',
+      reminderCopied: 'WhatsApp reminder copied',
     },
   },
   calendar: {
@@ -1322,6 +1413,12 @@ const EN: Translations = {
     clearMonth: 'Clear month',
     prevMonthAria: 'Previous month',
     nextMonthAria: 'Next month',
+    monthActivityTooltip: (count) =>
+      `${count} ${count === 1 ? 'active day' : 'active days'}`,
+    prevMonthActivityTooltip: (count) =>
+      `Earlier months · ${count} ${count === 1 ? 'active day' : 'active days'}`,
+    nextMonthActivityTooltip: (count) =>
+      `Later months · ${count} ${count === 1 ? 'active day' : 'active days'}`,
     today: 'Today',
     weekdayColumnTitle: (wd) => `Toggle all ${wd} days this month`,
     cellAriaLabel: ({ date, holidayName, yesCount, maybeCount, voteCount }) =>
@@ -1349,6 +1446,8 @@ const EN: Translations = {
     holidayTag: (name) => `Holiday: ${name}`,
     votedBtn: 'Voted',
     voteDayBtn: 'Vote day',
+    voteSlotBtn: (label) => `Vote ${label}`,
+    votedSlotBtn: (label) => `Voted · ${label}`,
     missingRequired: (names) => `Not confirmed yet (required): ${names}`,
     yesBtn: 'Available',
     maybeBtn: 'Maybe',
@@ -1385,6 +1484,9 @@ const EN: Translations = {
     subtitleUnlimited: 'Vote for as many dates as you like to break ties',
     subtitleClosed: 'Voting is closed.',
     proposeDay: 'Propose day',
+    proposeOption: 'Propose option',
+    addCandidateSlotLabel: 'Slot / meal',
+    allDayOption: 'Full day',
     closeVotingTitle: 'Close voting',
     reopenVotingTitle: 'Reopen voting',
     blindBannerStrong: 'Blind voting active:',
@@ -1545,6 +1647,9 @@ const EN: Translations = {
     fieldTitle: 'Title',
     fieldLocation: 'Location',
     fieldDescription: 'Description',
+    fieldStartMonth: 'Start month',
+    fieldEndMonth: 'End month',
+    errMonthOrder: 'End month cannot be before start month.',
     fieldGranularity: 'Availability mode',
     granularityDay: 'Full days',
     granularityMeals: 'Meals (Breakfast / Lunch / Snack / Dinner)',

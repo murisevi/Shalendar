@@ -68,6 +68,7 @@ export interface UpdatePlanSettingsInput {
   requiredParticipantIds?: string[];
   confirmedDate?: string | null;
   confirmedEndDate?: string | null;
+  confirmedSlot?: SpecificSlot | null;
   confirmedTime?: string | null;
   confirmedDurationMinutes?: number;
   confirmedTimezone?: string | null;
@@ -170,10 +171,16 @@ export interface ShalendarStore {
     planId: string,
     date: string,
     label?: string,
-    proposedBy?: string | null
+    proposedBy?: string | null,
+    slot?: AvailabilitySlot
   ): Promise<void>;
-  removePollOption(planId: string, date: string): Promise<void>;
-  toggleVote(planId: string, participantId: string, date: string): Promise<{ voted: boolean }>;
+  removePollOption(planId: string, date: string, slot?: AvailabilitySlot): Promise<void>;
+  toggleVote(
+    planId: string,
+    participantId: string,
+    date: string,
+    slot?: AvailabilitySlot
+  ): Promise<{ voted: boolean }>;
   addComment(
     planId: string,
     participantId: string,

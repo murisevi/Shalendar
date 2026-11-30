@@ -14,19 +14,27 @@ import {
   Unlock,
 } from 'lucide-react';
 import type {
+  AvailabilitySlot,
   BlindVoteStats,
   DateRangeSummary,
   DaySummary,
   Participant,
   Plan,
+  SpecificSlot,
   VoteEntry,
+  VotingCandidate,
 } from '../../shared/types';
 import {
   formatDateLong,
   formatDateRange,
   formatDateShortParts,
+  getPlanTimeSlots,
   getSlotMeta,
+  isSlotGranularity,
+  isSpecificSlot,
   isVotingEffectivelyOpen,
+  makeVoteKey,
+  resolveVoteSlot,
   type RankingSortMode,
 } from '../../shared/dates';
 import { useI18n, type Translations } from '../lib/i18n';
@@ -38,6 +46,7 @@ interface VotingPanelProps {
   me: Participant | null;
   isAdmin: boolean;
   rankedDates: DaySummary[];
+  rankedCandidates?: VotingCandidate[];
   rankedRanges?: DateRangeSummary[];
   sortMode: RankingSortMode;
   onChangeSortMode: (mode: RankingSortMode) => void;
@@ -46,13 +55,18 @@ interface VotingPanelProps {
   selectedDate: string | null;
   onSelectDate: (date: string) => void;
   onHoverRange?: (dates: string[] | null) => void;
-  onToggleVote: (date: string) => void;
-  onNominateDate: (date: string, label: string) => void;
-  onRemovePollOption: (date: string) => void;
+  onToggleVote: (date: string, slot?: AvailabilitySlot) => void;
+  onNominateDate: (date: string, label: string, slot?: AvailabilitySlot) => void;
+  onRemovePollOption: (date: string, slot?: AvailabilitySlot) => void;
   onConfirmDate: (
     date: string,
     time: string | null,
-    options?: { endDate?: string | null; durationMinutes?: number; timezone?: string | null }
+    options?: {
+      endDate?: string | null;
+      slot?: SpecificSlot | null;
+      durationMinutes?: number;
+      timezone?: string | null;
+    }
   ) => void;
   onToggleVotingOpen: () => void;
   onRequireIdentity: () => void;
@@ -82,6 +96,7 @@ export function VotingPanel({
   me,
   isAdmin,
   rankedDates,
+  rankedCandidates,
   rankedRanges = [],
   sortMode,
   onChangeSortMode,
@@ -99,10 +114,15 @@ export function VotingPanel({
   compact = false,
 }: VotingPanelProps) {
   const { language, t } = useI18n();
+  const useSlots = isSlotGranularity(plan.granularity);
+  const planSlots = getPlanTimeSlots(plan.granularity, plan.enabledSlots, language);
+  const defaultNominateSlot: AvailabilitySlot = useSlots ? planSlots[0]?.id ?? 'all' : 'all';
+
   const [showNominateForm, setShowNominateForm] = useState(false);
   const [nominateDate, setNominateDate] = useState(selectedDate || '');
+  const [nominateSlot, setNominateSlot] = useState<AvailabilitySlot>(defaultNominateSlot);
   const [nominateLabel, setNominateLabel] = useState('');
-  const [confirmingDate, setConfirmingDate] = useState<string | null>(null);
+  const [confirmingKey, setConfirmingKey] = useState<string | null>(null);
   const [confirmTime, setConfirmTime] = useState('20:30');
   const [confirmDuration, setConfirmDuration] = useState<number>(plan.confirmedDurationMinutes || 180);
   const [, setTick] = useState(0);
@@ -114,17 +134,45 @@ export function VotingPanel({
     return () => clearInterval(id);
   }, [plan.votingDeadline]);
 
+  useEffect(() => {
+    if (!useSlots) {
+      setNominateSlot('all');
+    } else if (nominateSlot !== 'all' && !planSlots.some((s) => s.id === nominateSlot)) {
+      setNominateSlot(planSlots[0]?.id ?? 'all');
+    }
+  }, [useSlots, plan.granularity, plan.enabledSlots?.join(',')]);
+
   const effectivelyOpen = isVotingEffectivelyOpen(plan);
   const deadlineInfo = plan.votingDeadline ? formatCountdown(plan.votingDeadline, t) : null;
 
+  const candidates: VotingCandidate[] =
+    rankedCandidates ??
+    rankedDates.map((d) => ({
+      key: makeVoteKey(d.date, 'all'),
+      date: d.date,
+      slot: 'all',
+      yes: d.yes,
+      maybe: d.maybe,
+      no: d.no,
+      pending: d.pending,
+      votes: d.votes,
+      pollOption: d.pollOption,
+      score: d.score,
+      ratio: d.ratio,
+      allFilteredAvailable: d.allFilteredAvailable,
+      allRequiredAvailable: d.allRequiredAvailable,
+    }));
+
   const myVotes = me ? votes.filter((v) => v.participantId === me.id) : [];
-  const myVotedDateSet = new Set(myVotes.map((v) => v.date));
+  const myVotedKeySet = new Set(
+    myVotes.map((v) => makeVoteKey(v.date, resolveVoteSlot(plan.granularity, v.slot)))
+  );
   const totalParticipants = Math.max(participants.length, 1);
-  const maxVoteCount = Math.max(...rankedDates.map((d) => d.votes.length), 0);
+  const maxVoteCount = Math.max(...candidates.map((d) => d.votes.length), 0);
   const remainingVotes =
     plan.maxVotesPerUser > 0 ? Math.max(0, plan.maxVotesPerUser - myVotes.length) : null;
 
-  const visibleItems = compact ? rankedDates.slice(0, 5) : rankedDates;
+  const visibleItems = compact ? candidates.slice(0, 5) : candidates;
   const detectedTz =
     typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : null;
 
@@ -135,7 +183,8 @@ export function VotingPanel({
       onRequireIdentity();
       return;
     }
-    onNominateDate(nominateDate, nominateLabel.trim());
+    const targetSlot: AvailabilitySlot = useSlots ? nominateSlot : 'all';
+    onNominateDate(nominateDate, nominateLabel.trim(), targetSlot);
     setNominateLabel('');
     setShowNominateForm(false);
     onSelectDate(nominateDate);
@@ -191,13 +240,14 @@ export function VotingPanel({
                 onRequireIdentity();
                 return;
               }
-              setNominateDate(selectedDate || rankedDates[0]?.date || '');
+              setNominateDate(selectedDate || candidates[0]?.date || '');
+              setNominateSlot(defaultNominateSlot);
               setShowNominateForm((v) => !v);
             }}
             className="inline-flex items-center gap-1 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
-            {t.voting.proposeDay}
+            {useSlots ? t.voting.proposeOption : t.voting.proposeDay}
           </button>
           {isAdmin && (
             <button
@@ -279,6 +329,7 @@ export function VotingPanel({
                         e.stopPropagation();
                         onConfirmDate(range.startDate, null, {
                           endDate: range.endDate,
+                          slot: null,
                           timezone: detectedTz,
                         });
                       }}
@@ -323,7 +374,7 @@ export function VotingPanel({
         </div>
       )}
 
-      {/* Propose new date form */}
+      {/* Propose new date / slot form */}
       {showNominateForm && (
         <form
           onSubmit={handleAddOption}
@@ -332,7 +383,7 @@ export function VotingPanel({
           <p className="text-xs font-bold text-teal-900 dark:text-teal-200">
             {t.voting.addCandidateTitle}
           </p>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className={`grid gap-2 ${useSlots && planSlots.length > 0 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
             <input
               type="date"
               required
@@ -340,6 +391,21 @@ export function VotingPanel({
               onChange={(e) => setNominateDate(e.target.value)}
               className="rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-teal-500"
             />
+            {useSlots && planSlots.length > 0 && (
+              <select
+                aria-label={t.voting.addCandidateSlotLabel}
+                value={nominateSlot}
+                onChange={(e) => setNominateSlot(e.target.value as AvailabilitySlot)}
+                className="rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium outline-none focus:border-teal-500"
+              >
+                {planSlots.map((slot) => (
+                  <option key={slot.id} value={slot.id}>
+                    {slot.emoji} {slot.label}
+                  </option>
+                ))}
+                <option value="all">{t.voting.allDayOption}</option>
+              </select>
+            )}
             <input
               type="text"
               maxLength={80}
@@ -382,21 +448,27 @@ export function VotingPanel({
         <div className="space-y-2.5">
           {visibleItems.map((item, index) => {
             const parts = formatDateShortParts(item.date, language);
-            const hasVoted = myVotedDateSet.has(item.date);
+            const hasVoted = myVotedKeySet.has(item.key);
             const isLeader = !blindVoteStats?.hidden && maxVoteCount > 0 && item.votes.length === maxVoteCount;
-            const isConfirmed = plan.confirmedDate === item.date && !plan.confirmedEndDate;
+            const slotMeta = isSpecificSlot(item.slot) ? getSlotMeta(item.slot, language) : null;
+            const isConfirmed =
+              plan.confirmedDate === item.date &&
+              !plan.confirmedEndDate &&
+              (plan.confirmedSlot
+                ? item.slot === plan.confirmedSlot
+                : !useSlots ||
+                  item.slot === 'all' ||
+                  (planSlots.length === 1 && item.slot === planSlots[0].id));
             const isAllAvailable =
               participants.length >= 2 && item.yes.length === participants.length;
             const availPct = Math.round((item.yes.length / totalParticipants) * 100);
             const votePct =
               maxVoteCount > 0 ? Math.round((item.votes.length / totalParticipants) * 100) : 0;
-            const bestSlotObj = item.bestSlot
-              ? getSlotMeta(item.bestSlot, language)
-              : null;
 
             return (
               <div
-                key={item.date}
+                key={item.key}
+                data-candidate-key={item.key}
                 onClick={() => onSelectDate(item.date)}
                 className={`group rounded-2xl border p-3 transition cursor-pointer ${
                   isConfirmed
@@ -430,6 +502,11 @@ export function VotingPanel({
                       <span className="hidden lg:inline font-display text-sm font-bold text-stone-900 dark:text-white truncate">
                         {formatDateLong(item.date, language)}
                       </span>
+                      {slotMeta && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-100 dark:bg-sky-950/70 px-2 py-0.5 text-[10px] font-bold text-sky-800 dark:text-sky-200">
+                          {slotMeta.emoji} {slotMeta.label}
+                        </span>
+                      )}
                       {isConfirmed && (
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-amber-950">
                           <Crown className="h-2.5 w-2.5" />
@@ -445,11 +522,6 @@ export function VotingPanel({
                       {isAllAvailable && (
                         <span className="rounded-full bg-emerald-100 dark:bg-emerald-950/80 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
                           {t.voting.badgeAllFree}
-                        </span>
-                      )}
-                      {bestSlotObj && (
-                        <span className="rounded-full bg-sky-100 dark:bg-sky-950/70 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:text-sky-200">
-                          {bestSlotObj.emoji} {bestSlotObj.label}
                         </span>
                       )}
                     </div>
@@ -513,7 +585,7 @@ export function VotingPanel({
                           onRequireIdentity();
                           return;
                         }
-                        onToggleVote(item.date);
+                        onToggleVote(item.date, item.slot);
                       }}
                       className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
                         hasVoted
@@ -531,18 +603,20 @@ export function VotingPanel({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (confirmingDate === item.date) {
-                              setConfirmingDate(null);
+                            if (confirmingKey === item.key) {
+                              setConfirmingKey(null);
                             } else {
-                              const suggestedSlot =
-                                item.bestSlot ??
-                                (plan.enabledSlots?.length === 1 ? plan.enabledSlots[0] : null);
+                              const suggestedSlot = isSpecificSlot(item.slot)
+                                ? item.slot
+                                : plan.enabledSlots?.length === 1
+                                  ? plan.enabledSlots[0]
+                                  : null;
                               setConfirmTime(
                                 suggestedSlot
                                   ? getSlotMeta(suggestedSlot, language).defaultTime
                                   : '20:30'
                               );
-                              setConfirmingDate(item.date);
+                              setConfirmingKey(item.key);
                             }
                           }}
                           className="text-[11px] font-semibold text-stone-400 hover:text-teal-600 dark:hover:text-teal-300 transition cursor-pointer"
@@ -556,7 +630,7 @@ export function VotingPanel({
                           title={t.voting.removeCandidateTitle}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onRemovePollOption(item.date);
+                            onRemovePollOption(item.date, item.slot);
                           }}
                           className="text-stone-300 hover:text-rose-500 transition cursor-pointer"
                         >
@@ -568,12 +642,17 @@ export function VotingPanel({
                 </div>
 
                 {/* Inline Confirm Date Picker with Duration */}
-                {confirmingDate === item.date && (
+                {confirmingKey === item.key && (
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/40 p-2.5 animate-pop"
                   >
                     <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {slotMeta && (
+                        <span className="inline-flex items-center gap-0.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 px-2 py-1 font-bold text-emerald-800 dark:text-emerald-200">
+                          {slotMeta.emoji} {slotMeta.label}
+                        </span>
+                      )}
                       <Clock className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-300" />
                       <input
                         type="time"
@@ -596,7 +675,7 @@ export function VotingPanel({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setConfirmingDate(null)}
+                        onClick={() => setConfirmingKey(null)}
                         className="rounded-lg px-2 py-1 text-xs text-stone-500 hover:text-stone-700 cursor-pointer"
                       >
                         {t.common.cancel}
@@ -606,10 +685,11 @@ export function VotingPanel({
                         onClick={() => {
                           onConfirmDate(item.date, confirmTime || null, {
                             endDate: null,
+                            slot: isSpecificSlot(item.slot) ? item.slot : null,
                             durationMinutes: confirmDuration,
                             timezone: detectedTz,
                           });
-                          setConfirmingDate(null);
+                          setConfirmingKey(null);
                         }}
                         className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1 text-xs font-bold text-white transition cursor-pointer"
                       >

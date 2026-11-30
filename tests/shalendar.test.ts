@@ -219,7 +219,23 @@ describe('Shalendar API Wave 1 & Wave 2 (Security, Recovery, Blind Voting, Slots
     });
     expect(goodClaim.status).toBe(200);
     const claimed = (await goodClaim.json()) as { participantToken: string };
-    expect(claimed.participantToken).toBe(joined.participantToken);
+    expect(claimed.participantToken).toBeTruthy();
+    expect(claimed.participantToken).not.toBe(joined.participantToken);
+    const marcosToken = claimed.participantToken;
+
+    // Old token is invalidated after PIN recovery rotation
+    const staleTokenRes = await app.request(`/api/plans/${slug}/availability`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Participant-Token': joined.participantToken,
+      },
+      body: JSON.stringify({
+        participantId: joined.participant.id,
+        changes: [{ date: '2026-12-11', slot: 'evening', status: 'yes' }],
+      }),
+    });
+    expect(staleTokenRes.status).toBe(403);
 
     // 4. Participant token is enforced on availability writes; notes preserved on status-only edits
     const spoofRes = await app.request(`/api/plans/${slug}/availability`, {
@@ -236,7 +252,7 @@ describe('Shalendar API Wave 1 & Wave 2 (Security, Recovery, Blind Voting, Slots
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'X-Participant-Token': joined.participantToken,
+        'X-Participant-Token': marcosToken,
       },
       body: JSON.stringify({
         participantId: joined.participant.id,
@@ -253,7 +269,7 @@ describe('Shalendar API Wave 1 & Wave 2 (Security, Recovery, Blind Voting, Slots
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'X-Participant-Token': joined.participantToken,
+        'X-Participant-Token': marcosToken,
       },
       body: JSON.stringify({
         participantId: joined.participant.id,
@@ -272,7 +288,7 @@ describe('Shalendar API Wave 1 & Wave 2 (Security, Recovery, Blind Voting, Slots
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Participant-Token': joined.participantToken,
+        'X-Participant-Token': marcosToken,
       },
       body: JSON.stringify({ participantId: joined.participant.id, date: '2026-12-11' }),
     });
@@ -316,7 +332,7 @@ describe('Shalendar API Wave 1 & Wave 2 (Security, Recovery, Blind Voting, Slots
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'X-Participant-Token': joined.participantToken,
+        'X-Participant-Token': marcosToken,
       },
       body: JSON.stringify({
         participantId: joined.participant.id,
@@ -348,7 +364,7 @@ describe('Shalendar API Wave 1 & Wave 2 (Security, Recovery, Blind Voting, Slots
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Participant-Token': joined.participantToken,
+        'X-Participant-Token': marcosToken,
       },
       body: JSON.stringify({ participantId: joined.participant.id, optionId: optId }),
     });
@@ -356,7 +372,7 @@ describe('Shalendar API Wave 1 & Wave 2 (Security, Recovery, Blind Voting, Slots
 
     const taskRes = await app.request(`/api/plans/${slug}/checklist`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Participant-Token': joined.participantToken },
+      headers: { 'Content-Type': 'application/json', 'X-Participant-Token': marcosToken },
       body: JSON.stringify({ title: 'Comprar carbón', assignedTo: joined.participant.id }),
     });
     expect(taskRes.status).toBe(201);
@@ -381,7 +397,7 @@ describe('Shalendar API Wave 1 & Wave 2 (Security, Recovery, Blind Voting, Slots
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Participant-Token': joined.participantToken,
+        'X-Participant-Token': marcosToken,
       },
       body: JSON.stringify({ participantId: joined.participant.id }),
     });

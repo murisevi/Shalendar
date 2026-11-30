@@ -74,6 +74,9 @@ export function PlanSettingsModal({
   const [description, setDescription] = useState(plan.description);
   const [location, setLocation] = useState(plan.location);
   const [emoji, setEmoji] = useState(plan.emoji);
+  const [startMonth, setStartMonth] = useState(plan.startMonth);
+  const [endMonth, setEndMonth] = useState(plan.endMonth);
+  const [monthError, setMonthError] = useState<string | null>(null);
   const [maxVotesPerUser, setMaxVotesPerUser] = useState(plan.maxVotesPerUser);
   const [granularity, setGranularity] = useState<PlanGranularity>(plan.granularity);
   const [enabledSlots, setEnabledSlots] = useState<SpecificSlot[]>(
@@ -103,6 +106,9 @@ export function PlanSettingsModal({
     setDescription(plan.description);
     setLocation(plan.location);
     setEmoji(plan.emoji);
+    setStartMonth(plan.startMonth);
+    setEndMonth(plan.endMonth);
+    setMonthError(null);
     setMaxVotesPerUser(plan.maxVotesPerUser);
     setGranularity(plan.granularity);
     setEnabledSlots(normalizeEnabledSlots(plan.granularity, plan.enabledSlots));
@@ -146,6 +152,11 @@ export function PlanSettingsModal({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
+    if (startMonth && endMonth && endMonth < startMonth) {
+      setMonthError(t.settings.errMonthOrder);
+      return;
+    }
+    setMonthError(null);
     setSaving(true);
     let deadlineIso: string | null = null;
     if (votingDeadline) {
@@ -160,6 +171,8 @@ export function PlanSettingsModal({
         description: description.trim(),
         location: location.trim(),
         emoji,
+        ...(startMonth ? { startMonth } : {}),
+        ...(endMonth ? { endMonth } : {}),
         maxVotesPerUser,
         granularity,
         enabledSlots: isSlotGranularity(granularity)
@@ -277,6 +290,50 @@ export function PlanSettingsModal({
                 className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 px-3 py-2 text-sm outline-none focus:border-teal-500 resize-none"
               />
             </div>
+
+            <div>
+              <label
+                htmlFor="settings-start-month"
+                className="block text-xs font-semibold text-stone-600 dark:text-slate-300 mb-1"
+              >
+                {t.settings.fieldStartMonth}
+              </label>
+              <input
+                id="settings-start-month"
+                type="month"
+                value={startMonth}
+                onChange={(e) => {
+                  setStartMonth(e.target.value);
+                  setMonthError(null);
+                }}
+                className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold outline-none focus:border-teal-500"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-end-month"
+                className="block text-xs font-semibold text-stone-600 dark:text-slate-300 mb-1"
+              >
+                {t.settings.fieldEndMonth}
+              </label>
+              <input
+                id="settings-end-month"
+                type="month"
+                value={endMonth}
+                onChange={(e) => {
+                  setEndMonth(e.target.value);
+                  setMonthError(null);
+                }}
+                className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold outline-none focus:border-teal-500"
+              />
+            </div>
+
+            {monthError && (
+              <p className="sm:col-span-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                {monthError}
+              </p>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-stone-600 dark:text-slate-300 mb-1">

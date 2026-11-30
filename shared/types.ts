@@ -33,6 +33,7 @@ export interface Plan {
   requiredParticipantIds: string[];
   confirmedDate: string | null; // YYYY-MM-DD
   confirmedEndDate: string | null; // YYYY-MM-DD (optional for multi-day)
+  confirmedSlot?: SpecificSlot | null; // optional confirmed time/meal slot
   confirmedTime: string | null; // e.g. "20:30"
   confirmedDurationMinutes: number; // default 180
   confirmedTimezone: string | null; // e.g. "Europe/Madrid"
@@ -66,6 +67,7 @@ export interface AvailabilityEntry {
 
 export interface PollOption {
   date: string; // YYYY-MM-DD
+  slot?: AvailabilitySlot; // defaults to 'all'
   label: string;
   proposedBy: string | null;
   createdAt: string;
@@ -74,6 +76,7 @@ export interface PollOption {
 export interface VoteEntry {
   participantId: string;
   date: string; // YYYY-MM-DD
+  slot?: AvailabilitySlot; // defaults to 'all'
   createdAt: string;
 }
 
@@ -215,11 +218,13 @@ export interface SetAvailabilityBatchRequest {
 export interface ToggleVoteRequest {
   participantId: string;
   date: string;
+  slot?: AvailabilitySlot;
 }
 
 export interface NominateDateRequest {
   participantId?: string;
   date: string;
+  slot?: AvailabilitySlot;
   label?: string;
 }
 
@@ -247,6 +252,7 @@ export interface UpdatePlanSettingsRequest {
   requiredParticipantIds?: string[];
   confirmedDate?: string | null;
   confirmedEndDate?: string | null;
+  confirmedSlot?: SpecificSlot | null;
   confirmedTime?: string | null;
   confirmedDurationMinutes?: number;
   confirmedTimezone?: string | null;
@@ -313,6 +319,8 @@ export interface SlotDaySummary {
   maybe: Participant[];
   no: Participant[];
   pending: Participant[];
+  votes?: Participant[];
+  pollOption?: PollOption | null;
   score: number;
   ratio: number;
   allRequiredAvailable: boolean;
@@ -326,6 +334,7 @@ export interface DaySummary {
   pending: Participant[];
   votes: Participant[];
   pollOption: PollOption | null;
+  pollOptions?: PollOption[];
   score: number; // yes + 0.45 * maybe
   ratio: number; // 0..1 relative to active participant count
   allFilteredAvailable: boolean;
@@ -334,6 +343,22 @@ export interface DaySummary {
   hasNotes: boolean;
   slots?: Partial<Record<SpecificSlot, SlotDaySummary>>;
   bestSlot?: SpecificSlot | null;
+}
+
+export interface VotingCandidate {
+  key: string; // `${date}:${slot}`
+  date: string;
+  slot: AvailabilitySlot;
+  yes: Participant[];
+  maybe: Participant[];
+  no: Participant[];
+  pending: Participant[];
+  votes: Participant[];
+  pollOption: PollOption | null;
+  score: number;
+  ratio: number;
+  allFilteredAvailable: boolean;
+  allRequiredAvailable: boolean;
 }
 
 export interface DateRangeSummary {

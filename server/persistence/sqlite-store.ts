@@ -145,17 +145,27 @@ export class SqliteShalendarStore implements ShalendarStore {
     planId: string,
     date: string,
     label = '',
-    proposedBy: string | null = null
+    proposedBy: string | null = null,
+    slot: AvailabilitySlot = 'all'
   ): Promise<void> {
-    this.db.nominateDate(planId, date, label, proposedBy);
+    this.db.nominateDate(planId, date, label, proposedBy, slot);
   }
 
-  async removePollOption(planId: string, date: string): Promise<void> {
-    this.db.removePollOption(planId, date);
+  async removePollOption(
+    planId: string,
+    date: string,
+    slot: AvailabilitySlot = 'all'
+  ): Promise<void> {
+    this.db.removePollOption(planId, date, slot);
   }
 
-  async toggleVote(planId: string, participantId: string, date: string): Promise<{ voted: boolean }> {
-    return this.db.toggleVote(planId, participantId, date);
+  async toggleVote(
+    planId: string,
+    participantId: string,
+    date: string,
+    slot: AvailabilitySlot = 'all'
+  ): Promise<{ voted: boolean }> {
+    return this.db.toggleVote(planId, participantId, date, slot);
   }
 
   async addComment(

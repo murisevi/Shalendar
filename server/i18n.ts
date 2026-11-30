@@ -135,6 +135,10 @@ const EXACT_EN_ERRORS: Record<string, string> = {
     'Option not found in this poll',
   'Ruta no encontrada':
     'Route not found',
+  'Franja inválida':
+    'Invalid time slot',
+  'Falta la fecha confirmada para la franja elegida':
+    'Confirmed date is required for the selected slot',
 };
 
 export function localizeServerError(message: string, lang: Language): string {

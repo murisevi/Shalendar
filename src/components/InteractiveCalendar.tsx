@@ -367,6 +367,27 @@ export function InteractiveCalendar({
     ];
   }, [currentMonth]);
 
+  // Q5: Count active days (availabilities or votes/nominations) per YYYY-MM for navigation indicators
+  const { activityByMonth, earlierActivityCount, laterActivityCount } = useMemo(() => {
+    const byMonth = new Map<string, number>();
+    let earlier = 0;
+    let later = 0;
+    for (const [date, summary] of summaries.entries()) {
+      const hasActivity =
+        summary.yes.length > 0 ||
+        summary.maybe.length > 0 ||
+        summary.no.length > 0 ||
+        summary.votes.length > 0 ||
+        summary.pollOption !== null;
+      if (!hasActivity) continue;
+      const ym = date.slice(0, 7);
+      byMonth.set(ym, (byMonth.get(ym) ?? 0) + 1);
+      if (ym < currentMonth) earlier += 1;
+      else if (ym > currentMonth) later += 1;
+    }
+    return { activityByMonth: byMonth, earlierActivityCount: earlier, laterActivityCount: later };
+  }, [summaries, currentMonth]);
+
   return (
     <div className="space-y-4">
       {/* Brush & Mode Toolbar */}
@@ -548,10 +569,21 @@ export function InteractiveCalendar({
               <button
                 type="button"
                 aria-label={t.calendar.prevMonthAria}
+                title={
+                  earlierActivityCount > 0
+                    ? t.calendar.prevMonthActivityTooltip(earlierActivityCount)
+                    : t.calendar.prevMonthAria
+                }
                 onClick={() => onChangeMonth(addMonthsISO(currentMonth, -1))}
-                className="flex h-10 w-9 items-center justify-center rounded-xl text-stone-600 dark:text-slate-300 active:bg-stone-100 dark:active:bg-slate-800 cursor-pointer"
+                className="relative flex h-10 w-9 items-center justify-center rounded-xl text-stone-600 dark:text-slate-300 active:bg-stone-100 dark:active:bg-slate-800 cursor-pointer"
               >
                 <ChevronLeft className="h-5 w-5" />
+                {earlierActivityCount > 0 && (
+                  <span
+                    data-month-activity="prev"
+                    className="absolute right-1 top-1.5 h-2 w-2 rounded-full bg-teal-500 ring-2 ring-white dark:ring-slate-900"
+                  />
+                )}
               </button>
               <button
                 type="button"
@@ -564,10 +596,21 @@ export function InteractiveCalendar({
               <button
                 type="button"
                 aria-label={t.calendar.nextMonthAria}
+                title={
+                  laterActivityCount > 0
+                    ? t.calendar.nextMonthActivityTooltip(laterActivityCount)
+                    : t.calendar.nextMonthAria
+                }
                 onClick={() => onChangeMonth(addMonthsISO(currentMonth, 1))}
-                className="flex h-10 w-9 items-center justify-center rounded-xl text-stone-600 dark:text-slate-300 active:bg-stone-100 dark:active:bg-slate-800 cursor-pointer"
+                className="relative flex h-10 w-9 items-center justify-center rounded-xl text-stone-600 dark:text-slate-300 active:bg-stone-100 dark:active:bg-slate-800 cursor-pointer"
               >
                 <ChevronRight className="h-5 w-5" />
+                {laterActivityCount > 0 && (
+                  <span
+                    data-month-activity="next"
+                    className="absolute right-1 top-1.5 h-2 w-2 rounded-full bg-teal-500 ring-2 ring-white dark:ring-slate-900"
+                  />
+                )}
               </button>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -713,10 +756,23 @@ export function InteractiveCalendar({
             <button
               type="button"
               aria-label={t.calendar.prevMonthAria}
+              title={
+                earlierActivityCount > 0
+                  ? t.calendar.prevMonthActivityTooltip(earlierActivityCount)
+                  : t.calendar.prevMonthAria
+              }
               onClick={() => onChangeMonth(addMonthsISO(currentMonth, -1))}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 transition cursor-pointer"
             >
               <ChevronLeft className="h-4.5 w-4.5" />
+              {earlierActivityCount > 0 && (
+                <span
+                  data-month-activity="prev"
+                  className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-teal-600 px-1 text-[9px] font-extrabold text-white ring-2 ring-white dark:ring-slate-900 tabular-nums"
+                >
+                  {earlierActivityCount > 9 ? '9+' : earlierActivityCount}
+                </span>
+              )}
             </button>
             <h2 className="font-display text-lg sm:text-xl font-extrabold tracking-tight min-w-[165px] text-center">
               {getMonthLabel(currentMonth, language)}
@@ -724,10 +780,23 @@ export function InteractiveCalendar({
             <button
               type="button"
               aria-label={t.calendar.nextMonthAria}
+              title={
+                laterActivityCount > 0
+                  ? t.calendar.nextMonthActivityTooltip(laterActivityCount)
+                  : t.calendar.nextMonthAria
+              }
               onClick={() => onChangeMonth(addMonthsISO(currentMonth, 1))}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 transition cursor-pointer"
             >
               <ChevronRight className="h-4.5 w-4.5" />
+              {laterActivityCount > 0 && (
+                <span
+                  data-month-activity="next"
+                  className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-teal-600 px-1 text-[9px] font-extrabold text-white ring-2 ring-white dark:ring-slate-900 tabular-nums"
+                >
+                  {laterActivityCount > 9 ? '9+' : laterActivityCount}
+                </span>
+              )}
             </button>
           </div>
 
@@ -740,20 +809,33 @@ export function InteractiveCalendar({
               {t.calendar.today}
             </button>
             <div className="hidden md:flex items-center gap-1">
-              {quickMonths.map((ym) => (
-                <button
-                  key={ym}
-                  type="button"
-                  onClick={() => onChangeMonth(ym)}
-                  className={`rounded-xl px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                    ym === currentMonth
-                      ? 'bg-teal-600 text-white'
-                      : 'text-stone-500 dark:text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {getMonthShortLabel(ym, language)}
-                </button>
-              ))}
+              {quickMonths.map((ym) => {
+                const count = activityByMonth.get(ym) ?? 0;
+                const active = ym === currentMonth;
+                return (
+                  <button
+                    key={ym}
+                    type="button"
+                    title={count > 0 ? t.calendar.monthActivityTooltip(count) : undefined}
+                    onClick={() => onChangeMonth(ym)}
+                    className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? 'bg-teal-600 text-white'
+                        : 'text-stone-500 dark:text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <span>{getMonthShortLabel(ym, language)}</span>
+                    {count > 0 && (
+                      <span
+                        data-month-activity={ym}
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          active ? 'bg-white/90' : 'bg-teal-500'
+                        }`}
+                      />
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

@@ -18,8 +18,9 @@ import {
   formatDateLong,
   formatDateRange,
   getSlotMeta,
+  isSpecificSlot,
   isVotingEffectivelyOpen,
-  rankBestDates,
+  rankVotingCandidates,
 } from '../shared/dates.js';
 import { localizeServerError, resolveRequestLanguage } from './i18n.js';
 
@@ -118,11 +119,13 @@ const availabilityBatchSchema = z.object({
 const toggleVoteSchema = z.object({
   participantId: z.string().min(1),
   date: calendarDateSchema,
+  slot: availabilitySlotEnum.optional(),
 });
 
 const nominateDateSchema = z.object({
   participantId: z.string().min(1).optional(),
   date: calendarDateSchema,
+  slot: availabilitySlotEnum.optional(),
   label: z.string().trim().max(80).optional(),
 });
 
@@ -150,6 +153,7 @@ const updateSettingsSchema = z.object({
   requiredParticipantIds: z.array(z.string().min(1)).max(30).optional(),
   confirmedDate: calendarDateSchema.nullable().optional(),
   confirmedEndDate: calendarDateSchema.nullable().optional(),
+  confirmedSlot: specificSlotEnum.nullable().optional(),
   confirmedTime: clockTimeSchema.nullable().optional(),
   confirmedDurationMinutes: z.number().int().min(30).max(1440).optional(),
   confirmedTimezone: timezoneSchema.nullable().optional(),
@@ -315,8 +319,19 @@ function buildPlanOgParams(snapshot: PlanSnapshot, lang: 'es' | 'en'): OgCardPar
     pollOptions: snapshot.pollOptions,
     granularity: plan.granularity,
     enabledSlots: plan.enabledSlots,
+    requiredParticipantIds: plan.requiredParticipantIds,
   });
-  const top = rankBestDates(summaries, 1, 'smart')[0];
+  const top = rankVotingCandidates({
+    summaries,
+    participants: snapshot.participants,
+    votes: snapshot.votes,
+    pollOptions: snapshot.pollOptions,
+    granularity: plan.granularity,
+    enabledSlots: plan.enabledSlots,
+    requiredParticipantIds: plan.requiredParticipantIds,
+    limit: 1,
+    mode: 'smart',
+  })[0];
 
   let subtitle = isEn
     ? `${participants.length} ${participants.length === 1 ? 'person joined' : 'people joined'} · Mark your days`
@@ -327,9 +342,10 @@ function buildPlanOgParams(snapshot: PlanSnapshot, lang: 'es' | 'en'): OgCardPar
     const dateStr = plan.confirmedEndDate
       ? formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang)
       : formatDateLong(plan.confirmedDate, lang);
-    subtitle = `${dateStr}${plan.confirmedTime ? ` · ${plan.confirmedTime}` : ''}`;
+    const slotPart = plan.confirmedSlot ? ` · ${getSlotMeta(plan.confirmedSlot, lang).label}` : '';
+    subtitle = `${dateStr}${slotPart}${plan.confirmedTime ? ` · ${plan.confirmedTime}` : ''}`;
   } else if (top) {
-    const slotPart = top.bestSlot ? ` · ${getSlotMeta(top.bestSlot, lang).label}` : '';
+    const slotPart = isSpecificSlot(top.slot) ? ` · ${getSlotMeta(top.slot, lang).label}` : '';
     subtitle = isEn
       ? `Best day: ${formatDateLong(top.date, lang)}${slotPart} (${top.yes.length}/${participants.length} available)`
       : `Mejor día: ${formatDateLong(top.date, lang)}${slotPart} (${top.yes.length}/${participants.length} pueden)`;
@@ -1029,7 +1045,8 @@ export function createApp(
       planRow.id,
       parsed.data.date,
       parsed.data.label ?? '',
-      authorId
+      authorId,
+      parsed.data.slot ?? 'all'
     );
     const snapshot = await broadcast(slug, await getViewerId(c, planRow.id));
     return c.json({ snapshot }, 201);
@@ -1038,6 +1055,11 @@ export function createApp(
   app.delete('/api/plans/:slug/poll-options/:date', async (c) => {
     const slug = c.req.param('slug');
     const date = c.req.param('date');
+    const rawSlot = c.req.query('slot');
+    const parsedSlot = rawSlot ? availabilitySlotEnum.safeParse(rawSlot) : { success: true as const, data: 'all' as const };
+    if (!parsedSlot.success) {
+      return c.json({ error: 'Franja inválida' }, 400);
+    }
     const planRow = await store.getPlanAuthRowBySlug(slug);
     if (!planRow) return c.json({ error: 'Quedada no encontrada' }, 404);
 
@@ -1045,7 +1067,7 @@ export function createApp(
       return c.json({ error: 'Solo el organizador puede eliminar fechas candidatas' }, 403);
     }
 
-    await store.removePollOption(planRow.id, date);
+    await store.removePollOption(planRow.id, date, parsedSlot.data);
     const snapshot = await broadcast(slug, await getViewerId(c, planRow.id));
     return c.json({ snapshot });
   });
@@ -1073,7 +1095,12 @@ export function createApp(
     }
 
     try {
-      const result = await store.toggleVote(planRow.id, parsed.data.participantId, parsed.data.date);
+      const result = await store.toggleVote(
+        planRow.id,
+        parsed.data.participantId,
+        parsed.data.date,
+        parsed.data.slot ?? 'all'
+      );
       const snapshot = await broadcast(slug, parsed.data.participantId);
       return c.json({ ...result, snapshot });
     } catch (err) {
@@ -1590,10 +1617,13 @@ export function createApp(
               const isEn = lang === 'en';
               const { plan, participants } = snapshot;
               const ogTitle = `${plan.emoji} ${plan.title} — Shalendar`;
+              const confirmedSlotPart = plan.confirmedSlot
+                ? ` · ${getSlotMeta(plan.confirmedSlot, lang).label}`
+                : '';
               const ogDesc = plan.confirmedDate
                 ? isEn
-                  ? `Date confirmed: ${formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang)}${plan.confirmedTime ? ` at ${plan.confirmedTime}` : ''}! ${plan.location ? `Location: ${plan.location}.` : ''}`
-                  : `¡Fecha confirmada: ${formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang)}${plan.confirmedTime ? ` a las ${plan.confirmedTime}` : ''}! ${plan.location ? `Lugar: ${plan.location}.` : ''}`
+                  ? `Date confirmed: ${formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang)}${confirmedSlotPart}${plan.confirmedTime ? ` at ${plan.confirmedTime}` : ''}! ${plan.location ? `Location: ${plan.location}.` : ''}`
+                  : `¡Fecha confirmada: ${formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang)}${confirmedSlotPart}${plan.confirmedTime ? ` a las ${plan.confirmedTime}` : ''}! ${plan.location ? `Lugar: ${plan.location}.` : ''}`
                 : isEn
                   ? `${participants.length} ${participants.length === 1 ? 'person joined' : 'people joined'}${plan.location ? ` · ${plan.location}` : ''}. Open to mark your available days and vote for your favorite.`
                   : `${participants.length} ${participants.length === 1 ? 'persona apuntada' : 'personas apuntadas'}${plan.location ? ` · ${plan.location}` : ''}. Entra, marca qué días puedes y vota tu favorito.`;

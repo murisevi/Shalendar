@@ -43,6 +43,59 @@ import {
 } from '../lib/storage';
 import { useI18n } from '../lib/i18n';
 import { LanguageSelector } from './LanguageSelector';
+import { StorageWarningBanner } from './StorageWarningBanner';
+
+type PlanTemplateId = 'meal' | 'getaway' | 'sport' | 'meeting';
+
+interface PlanTemplateConfig {
+  id: PlanTemplateId;
+  emoji: string;
+  granularity: PlanGranularity;
+  enabledSlots: SpecificSlot[];
+  durationDays: number;
+  retentionPolicy: RetentionPolicy;
+  retentionDays: number;
+}
+
+const PLAN_TEMPLATES: readonly PlanTemplateConfig[] = [
+  {
+    id: 'meal',
+    emoji: '🍕',
+    granularity: 'meals',
+    enabledSlots: ['lunch', 'dinner'],
+    durationDays: 1,
+    retentionPolicy: 'ephemeral_after_event',
+    retentionDays: 30,
+  },
+  {
+    id: 'getaway',
+    emoji: '🏔️',
+    granularity: 'day',
+    enabledSlots: [],
+    durationDays: 2,
+    retentionPolicy: 'sliding_inactivity',
+    retentionDays: 90,
+  },
+  {
+    id: 'sport',
+    emoji: '🎾',
+    granularity: 'slots',
+    enabledSlots: ['morning', 'afternoon', 'evening'],
+    durationDays: 1,
+    // Never a hard TTL from creation: a match planned 2+ weeks ahead must not vanish before it happens
+    retentionPolicy: 'ephemeral_after_event',
+    retentionDays: 30,
+  },
+  {
+    id: 'meeting',
+    emoji: '💻',
+    granularity: 'slots',
+    enabledSlots: ['morning', 'afternoon'],
+    durationDays: 1,
+    retentionPolicy: 'ephemeral_after_event',
+    retentionDays: 30,
+  },
+];
 
 interface HomePageProps {
   onOpenPlan: (slug: string) => void;
@@ -67,6 +120,9 @@ export function HomePage({ onOpenPlan, theme, onToggleTheme }: HomePageProps) {
   const [organizerPin, setOrganizerPin] = useState('');
   const [retentionPolicy, setRetentionPolicy] = useState<RetentionPolicy>('ephemeral_after_event');
   const [retentionDays, setRetentionDays] = useState<number>(30);
+  const [startMonth, setStartMonth] = useState('');
+  const [endMonth, setEndMonth] = useState('');
+  const [activeTemplate, setActiveTemplate] = useState<PlanTemplateId | null>(null);
   const [showMoreOptions, setShowMoreOptions] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -115,6 +171,10 @@ export function HomePage({ onOpenPlan, theme, onToggleTheme }: HomePageProps) {
       setError(t.home.errPinTooShort);
       return;
     }
+    if (startMonth && endMonth && endMonth < startMonth) {
+      setError(t.home.errMonthOrder);
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -134,6 +194,8 @@ export function HomePage({ onOpenPlan, theme, onToggleTheme }: HomePageProps) {
         organizerColor: AVATAR_COLORS[0],
         organizerEmoji: AVATAR_EMOJIS[0],
         organizerPin: organizerPin.trim() || undefined,
+        ...(startMonth ? { startMonth } : {}),
+        ...(endMonth ? { endMonth } : {}),
         maxVotesPerUser: maxVotes,
         granularity,
         enabledSlots: isSlotGranularity(granularity)
@@ -168,7 +230,18 @@ export function HomePage({ onOpenPlan, theme, onToggleTheme }: HomePageProps) {
   const mealSlotOptions = getMealSlots(language);
   const dayPartSlotOptions = getTimeSlots(language);
 
+  function applyTemplate(tpl: PlanTemplateConfig) {
+    setActiveTemplate(tpl.id);
+    setEmoji(tpl.emoji);
+    setGranularity(tpl.granularity);
+    setEnabledSlots([...tpl.enabledSlots]);
+    setDurationDays(tpl.durationDays);
+    setRetentionPolicy(tpl.retentionPolicy);
+    setRetentionDays(tpl.retentionDays);
+  }
+
   function selectGranularity(next: PlanGranularity) {
+    setActiveTemplate(null);
     setGranularity(next);
     setEnabledSlots(getPresetSlotIds(next));
   }
@@ -230,6 +303,7 @@ export function HomePage({ onOpenPlan, theme, onToggleTheme }: HomePageProps) {
       </header>
 
       <main className="relative z-10 mx-auto max-w-6xl px-4 pt-2 pb-[max(5rem,env(safe-area-inset-bottom))] sm:px-6 sm:pt-4 lg:pt-10">
+        <StorageWarningBanner className="mb-4" />
         <div className="grid items-start gap-6 sm:gap-8 lg:grid-cols-12 lg:gap-12">
           {/* Left Hero Column — on mobile its children flow into the grid so the form comes first ("action-first") */}
           <div className="contents lg:block lg:col-span-6 lg:pt-4 lg:space-y-6 animate-fade-up">
@@ -323,6 +397,35 @@ export function HomePage({ onOpenPlan, theme, onToggleTheme }: HomePageProps) {
                 <p className="mt-1 text-sm text-stone-500 dark:text-slate-400">
                   {t.home.formSubtitle}
                 </p>
+              </div>
+
+              {/* Q6: 1-tap plan templates */}
+              <div>
+                <span className="block text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-slate-400 mb-2">
+                  {t.home.templatesLabel}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {PLAN_TEMPLATES.map((tpl) => {
+                    const selected = activeTemplate === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        aria-pressed={selected}
+                        data-template-id={tpl.id}
+                        onClick={() => applyTemplate(tpl)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                          selected
+                            ? 'border-teal-500 bg-teal-50 dark:bg-teal-950/70 text-teal-800 dark:text-teal-200 ring-1 ring-teal-500/20'
+                            : 'border-stone-200 dark:border-slate-700 bg-stone-50/80 dark:bg-slate-800/70 text-stone-700 dark:text-slate-200 hover:border-teal-400 hover:bg-teal-50/40 dark:hover:bg-teal-950/30'
+                        }`}
+                      >
+                        <span>{t.home.templates[tpl.id]}</span>
+                        <span>{tpl.emoji}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Emoji picker */}
@@ -534,6 +637,43 @@ export function HomePage({ onOpenPlan, theme, onToggleTheme }: HomePageProps) {
                         placeholder={t.home.descriptionPlaceholder}
                         className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm outline-none focus:border-teal-500 focus:ring-3 focus:ring-teal-500/15 transition resize-none"
                       />
+                    </div>
+
+                    {/* Q5: Optional Start / End month window */}
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="plan-start-month"
+                          className="block text-xs font-medium text-stone-600 dark:text-slate-300 mb-1.5"
+                        >
+                          {t.home.startMonthLabel}{' '}
+                          <span className="text-stone-400">({t.common.optional})</span>
+                        </label>
+                        <input
+                          id="plan-start-month"
+                          type="month"
+                          value={startMonth}
+                          onChange={(e) => setStartMonth(e.target.value)}
+                          className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-teal-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="plan-end-month"
+                          className="block text-xs font-medium text-stone-600 dark:text-slate-300 mb-1.5"
+                        >
+                          {t.home.endMonthLabel}{' '}
+                          <span className="text-stone-400">({t.common.optional})</span>
+                        </label>
+                        <input
+                          id="plan-end-month"
+                          type="month"
+                          value={endMonth}
+                          onChange={(e) => setEndMonth(e.target.value)}
+                          className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-teal-500"
+                        />
+                      </div>
                     </div>
 
                     {/* Multi-day Duration & Holidays */}

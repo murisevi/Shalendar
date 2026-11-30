@@ -35,14 +35,18 @@ import {
   type PlanSummaryItem,
 } from '../shared/persistence.js';
 import { PlanExpiredError, type PurgeSummary } from './persistence/repository.js';
+import { hashToken, verifyTokenHash } from './persistence/security.js';
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
   addMonthsISO,
   formatDateISO,
   formatMonthISO,
+  isSlotGranularity,
+  isSpecificSlot,
   isVotingEffectivelyOpen,
   normalizeEnabledSlots,
+  resolveVoteSlot,
 } from '../shared/dates.js';
 
 function safeTimingEqual(a: string, b: string): boolean {
@@ -121,6 +125,7 @@ export class ShalendarDB {
         required_participant_ids TEXT NOT NULL DEFAULT '[]',
         confirmed_date TEXT,
         confirmed_end_date TEXT,
+        confirmed_slot TEXT,
         confirmed_time TEXT,
         confirmed_duration_minutes INTEGER NOT NULL DEFAULT 180,
         confirmed_timezone TEXT,
@@ -142,6 +147,7 @@ export class ShalendarDB {
         avatar_emoji TEXT NOT NULL,
         is_organizer INTEGER NOT NULL DEFAULT 0,
         participant_token TEXT NOT NULL DEFAULT '',
+        participant_token_hash TEXT,
         pin_hash TEXT,
         created_at TEXT NOT NULL,
         UNIQUE(plan_id, name COLLATE NOCASE)
@@ -161,18 +167,20 @@ export class ShalendarDB {
       CREATE TABLE IF NOT EXISTS poll_options (
         plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
         date TEXT NOT NULL,
+        slot TEXT NOT NULL DEFAULT 'all' CHECK(slot IN ('all', 'morning', 'afternoon', 'evening', 'breakfast', 'lunch', 'snack', 'dinner')),
         label TEXT NOT NULL DEFAULT '',
         proposed_by TEXT REFERENCES participants(id) ON DELETE SET NULL,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (plan_id, date)
+        PRIMARY KEY (plan_id, date, slot)
       );
 
       CREATE TABLE IF NOT EXISTS votes (
         plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
         participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
         date TEXT NOT NULL,
+        slot TEXT NOT NULL DEFAULT 'all' CHECK(slot IN ('all', 'morning', 'afternoon', 'evening', 'breakfast', 'lunch', 'snack', 'dinner')),
         created_at TEXT NOT NULL,
-        PRIMARY KEY (plan_id, participant_id, date)
+        PRIMARY KEY (plan_id, participant_id, date, slot)
       );
 
       CREATE TABLE IF NOT EXISTS comments (
@@ -270,6 +278,7 @@ export class ShalendarDB {
     this.ensureColumn('plans', 'holiday_country', "TEXT NOT NULL DEFAULT 'ES'");
     this.ensureColumn('plans', 'required_participant_ids', "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn('plans', 'confirmed_end_date', 'TEXT');
+    this.ensureColumn('plans', 'confirmed_slot', 'TEXT');
     this.ensureColumn('plans', 'confirmed_duration_minutes', 'INTEGER NOT NULL DEFAULT 180');
     this.ensureColumn('plans', 'confirmed_timezone', 'TEXT');
     this.ensureColumn('plans', 'is_demo', 'INTEGER NOT NULL DEFAULT 0');
@@ -280,16 +289,44 @@ export class ShalendarDB {
     this.ensureColumn('plans', 'expires_at', 'TEXT');
 
     this.ensureColumn('participants', 'participant_token', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('participants', 'participant_token_hash', 'TEXT');
     this.ensureColumn('participants', 'pin_hash', 'TEXT');
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_participants_plan_token_hash ON participants(plan_id, participant_token_hash);'
+    );
 
-    // Backfill participant tokens for legacy rows
+    // Backfill hashed participant tokens ONLY for completely tokenless v1 rows (never overwrite hashed rows)
     const missingTokens = this.db
-      .prepare("SELECT id FROM participants WHERE participant_token IS NULL OR participant_token = ''")
+      .prepare(
+        "SELECT id FROM participants WHERE (participant_token IS NULL OR participant_token = '') AND (participant_token_hash IS NULL OR participant_token_hash = '')"
+      )
       .all() as Array<{ id: string }>;
     for (const row of missingTokens) {
+      const freshToken = crypto.randomBytes(16).toString('hex');
       this.db
-        .prepare('UPDATE participants SET participant_token = ? WHERE id = ?')
-        .run(crypto.randomBytes(16).toString('hex'), String(row.id));
+        .prepare("UPDATE participants SET participant_token = '', participant_token_hash = ? WHERE id = ?")
+        .run(hashToken(freshToken), String(row.id));
+    }
+
+    // S3: backfill the hash of legacy plaintext tokens so every lookup uses the O(1) hash index.
+    // The plaintext column is kept as-is (non-destructive: a rollback to v2 code keeps authenticating).
+    const legacyPlaintextRows = this.db
+      .prepare(
+        "SELECT id, participant_token FROM participants WHERE (participant_token_hash IS NULL OR participant_token_hash = '') AND participant_token IS NOT NULL AND participant_token != ''"
+      )
+      .all() as Array<{ id: string; participant_token: string }>;
+    if (legacyPlaintextRows.length > 0) {
+      const backfill = this.db.prepare('UPDATE participants SET participant_token_hash = ? WHERE id = ?');
+      this.db.exec('BEGIN');
+      try {
+        for (const row of legacyPlaintextRows) {
+          backfill.run(hashToken(String(row.participant_token)), String(row.id));
+        }
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
     }
 
     // Mark demo slug if already existing from v1
@@ -321,6 +358,70 @@ export class ShalendarDB {
           DROP TABLE availabilities;
           ALTER TABLE availabilities_v3 RENAME TO availabilities;
           CREATE INDEX IF NOT EXISTS idx_avail_plan ON availabilities(plan_id);
+        `);
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+
+    // Migrate legacy poll_options table lacking 'slot' PK (preserving 100% of existing rows)
+    const pollOptCols = this.getColumnNames('poll_options');
+    const pollOptSqlRow = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'poll_options'")
+      .get() as { sql?: string } | undefined;
+    const pollOptSql = String(pollOptSqlRow?.sql ?? '');
+    if (!pollOptCols.has('slot') || !pollOptSql.includes('dinner')) {
+      const slotSelect = pollOptCols.has('slot') ? 'slot' : "'all'";
+      this.db.exec('BEGIN');
+      try {
+        this.db.exec(`
+          CREATE TABLE poll_options_v3 (
+            plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+            date TEXT NOT NULL,
+            slot TEXT NOT NULL DEFAULT 'all' CHECK(slot IN ('all', 'morning', 'afternoon', 'evening', 'breakfast', 'lunch', 'snack', 'dinner')),
+            label TEXT NOT NULL DEFAULT '',
+            proposed_by TEXT REFERENCES participants(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (plan_id, date, slot)
+          );
+          INSERT INTO poll_options_v3 (plan_id, date, slot, label, proposed_by, created_at)
+          SELECT plan_id, date, ${slotSelect}, label, proposed_by, created_at FROM poll_options;
+          DROP TABLE poll_options;
+          ALTER TABLE poll_options_v3 RENAME TO poll_options;
+        `);
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+
+    // Migrate legacy votes table lacking 'slot' PK (preserving 100% of existing rows)
+    const votesCols = this.getColumnNames('votes');
+    const votesSqlRow = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'votes'")
+      .get() as { sql?: string } | undefined;
+    const votesSql = String(votesSqlRow?.sql ?? '');
+    if (!votesCols.has('slot') || !votesSql.includes('dinner')) {
+      const slotSelect = votesCols.has('slot') ? 'slot' : "'all'";
+      this.db.exec('BEGIN');
+      try {
+        this.db.exec(`
+          CREATE TABLE votes_v3 (
+            plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+            participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+            date TEXT NOT NULL,
+            slot TEXT NOT NULL DEFAULT 'all' CHECK(slot IN ('all', 'morning', 'afternoon', 'evening', 'breakfast', 'lunch', 'snack', 'dinner')),
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (plan_id, participant_id, date, slot)
+          );
+          INSERT INTO votes_v3 (plan_id, participant_id, date, slot, created_at)
+          SELECT plan_id, participant_id, date, ${slotSelect}, created_at FROM votes;
+          DROP TABLE votes;
+          ALTER TABLE votes_v3 RENAME TO votes;
+          CREATE INDEX IF NOT EXISTS idx_votes_plan ON votes(plan_id);
         `);
         this.db.exec('COMMIT');
       } catch (err) {
@@ -395,6 +496,9 @@ export class ShalendarDB {
       requiredParticipantIds: requiredIds,
       confirmedDate: row.confirmed_date ? String(row.confirmed_date) : null,
       confirmedEndDate: row.confirmed_end_date ? String(row.confirmed_end_date) : null,
+      confirmedSlot: isSpecificSlot(row.confirmed_slot ? String(row.confirmed_slot) : null)
+        ? (String(row.confirmed_slot) as SpecificSlot)
+        : null,
       confirmedTime: row.confirmed_time ? String(row.confirmed_time) : null,
       confirmedDurationMinutes: Number(row.confirmed_duration_minutes ?? 180),
       confirmedTimezone: row.confirmed_timezone ? String(row.confirmed_timezone) : null,
@@ -484,18 +588,35 @@ export class ShalendarDB {
   ): boolean {
     if (!token) return false;
     const row = this.db
-      .prepare('SELECT participant_token FROM participants WHERE id = ? AND plan_id = ?')
+      .prepare('SELECT participant_token_hash, participant_token FROM participants WHERE id = ? AND plan_id = ?')
       .get(participantId, planId) as Record<string, unknown> | undefined;
-    if (!row || !row.participant_token) return false;
-    return safeTimingEqual(String(row.participant_token), token);
+    if (!row) return false;
+    if (row.participant_token_hash) {
+      return verifyTokenHash(token, String(row.participant_token_hash));
+    }
+    if (row.participant_token) {
+      return safeTimingEqual(String(row.participant_token), token);
+    }
+    return false;
   }
 
   getParticipantByToken(planId: string, token: string): Participant | null {
     if (!token) return null;
-    const rows = this.db
-      .prepare('SELECT * FROM participants WHERE plan_id = ?')
+    const tokenHash = hashToken(token);
+    const hashedRow = this.db
+      .prepare('SELECT * FROM participants WHERE plan_id = ? AND participant_token_hash = ? LIMIT 1')
+      .get(planId, tokenHash) as Record<string, unknown> | undefined;
+    if (hashedRow && hashedRow.participant_token_hash && verifyTokenHash(token, String(hashedRow.participant_token_hash))) {
+      return this.mapParticipant(hashedRow);
+    }
+
+    // Legacy fallback for pre-v3 rows storing only plaintext participant_token
+    const legacyRows = this.db
+      .prepare(
+        "SELECT * FROM participants WHERE plan_id = ? AND (participant_token_hash IS NULL OR participant_token_hash = '') AND participant_token IS NOT NULL AND participant_token != ''"
+      )
       .all(planId) as Record<string, unknown>[];
-    for (const r of rows) {
+    for (const r of legacyRows) {
       if (r.participant_token && safeTimingEqual(String(r.participant_token), token)) {
         return this.mapParticipant(r);
       }
@@ -521,9 +642,15 @@ export class ShalendarDB {
     if (!safeTimingEqual(String(row.pin_hash), expected)) {
       throw new Error('El PIN no coincide. Inténtalo de nuevo.');
     }
+    // Rotate participant token on PIN recovery and persist only its SHA-256 hash
+    const newToken = this.generateToken();
+    const newTokenHash = hashToken(newToken);
+    this.db
+      .prepare("UPDATE participants SET participant_token = '', participant_token_hash = ? WHERE id = ? AND plan_id = ?")
+      .run(newTokenHash, String(row.id), planId);
     return {
       participant: this.mapParticipant(row),
-      participantToken: String(row.participant_token),
+      participantToken: newToken,
     };
   }
 
@@ -556,10 +683,11 @@ export class ShalendarDB {
 
     const pollOptions: PollOption[] = (
       this.db
-        .prepare('SELECT date, label, proposed_by, created_at FROM poll_options WHERE plan_id = ? ORDER BY date ASC')
+        .prepare('SELECT date, slot, label, proposed_by, created_at FROM poll_options WHERE plan_id = ? ORDER BY date ASC, slot ASC')
         .all(plan.id) as Record<string, unknown>[]
     ).map((r) => ({
       date: String(r.date),
+      slot: String(r.slot ?? 'all') as AvailabilitySlot,
       label: String(r.label ?? ''),
       proposedBy: r.proposed_by ? String(r.proposed_by) : null,
       createdAt: String(r.created_at),
@@ -567,11 +695,12 @@ export class ShalendarDB {
 
     const allVotes: VoteEntry[] = (
       this.db
-        .prepare('SELECT participant_id, date, created_at FROM votes WHERE plan_id = ? ORDER BY created_at ASC')
+        .prepare('SELECT participant_id, date, slot, created_at FROM votes WHERE plan_id = ? ORDER BY created_at ASC')
         .all(plan.id) as Record<string, unknown>[]
     ).map((r) => ({
       participantId: String(r.participant_id),
       date: String(r.date),
+      slot: String(r.slot ?? 'all') as AvailabilitySlot,
       createdAt: String(r.created_at),
     }));
 
@@ -915,6 +1044,13 @@ export class ShalendarDB {
           `Ya hay alguien apuntado como «${String(existing.name)}». Usa otro nombre o recupera tu perfil con PIN.`
         );
       }
+      let tokenToReturn = existing.participant_token ? String(existing.participant_token) : '';
+      if (!tokenToReturn) {
+        tokenToReturn = this.generateToken();
+        this.db
+          .prepare("UPDATE participants SET participant_token = '', participant_token_hash = ? WHERE id = ?")
+          .run(hashToken(tokenToReturn), String(existing.id));
+      }
       if (input.avatarColor || input.avatarEmoji) {
         this.db
           .prepare('UPDATE participants SET avatar_color = ?, avatar_emoji = ? WHERE id = ?')
@@ -928,12 +1064,12 @@ export class ShalendarDB {
           .get(String(existing.id)) as Record<string, unknown>;
         return {
           participant: this.mapParticipant(updated),
-          participantToken: String(updated.participant_token),
+          participantToken: tokenToReturn,
         };
       }
       return {
         participant: this.mapParticipant(existing),
-        participantToken: String(existing.participant_token),
+        participantToken: tokenToReturn,
       };
     }
 
@@ -946,15 +1082,16 @@ export class ShalendarDB {
     const color = input.avatarColor || AVATAR_COLORS[idx % AVATAR_COLORS.length];
     const emoji = input.avatarEmoji || AVATAR_EMOJIS[idx % AVATAR_EMOJIS.length];
     const participantToken = this.generateToken();
+    const participantTokenHash = hashToken(participantToken);
     const pinHash = input.pin && input.pin.trim().length >= 4 ? hashPin(id, input.pin) : null;
     const createdAt = new Date().toISOString();
 
     this.db
       .prepare(`
-        INSERT INTO participants (id, plan_id, name, avatar_color, avatar_emoji, is_organizer, participant_token, pin_hash, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO participants (id, plan_id, name, avatar_color, avatar_emoji, is_organizer, participant_token, participant_token_hash, pin_hash, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)
       `)
-      .run(id, planId, cleanName, color, emoji, input.isOrganizer ? 1 : 0, participantToken, pinHash, createdAt);
+      .run(id, planId, cleanName, color, emoji, input.isOrganizer ? 1 : 0, participantTokenHash, pinHash, createdAt);
 
     const row = this.db
       .prepare('SELECT * FROM participants WHERE id = ?')
@@ -1100,25 +1237,51 @@ export class ShalendarDB {
     }
   }
 
-  nominateDate(planId: string, date: string, label = '', proposedBy: string | null = null): void {
+  private getPlanGranularity(planId: string): PlanGranularity {
+    const row = this.db.prepare('SELECT granularity FROM plans WHERE id = ?').get(planId) as
+      | Record<string, unknown>
+      | undefined;
+    return row?.granularity === 'meals' ? 'meals' : row?.granularity === 'slots' ? 'slots' : 'day';
+  }
+
+  nominateDate(
+    planId: string,
+    date: string,
+    label = '',
+    proposedBy: string | null = null,
+    slot: AvailabilitySlot = 'all'
+  ): void {
     this.assertParticipantInPlan(planId, proposedBy);
     const now = new Date().toISOString();
+    const cleanSlot = resolveVoteSlot(this.getPlanGranularity(planId), slot);
     this.db
       .prepare(`
-        INSERT INTO poll_options (plan_id, date, label, proposed_by, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(plan_id, date)
+        INSERT INTO poll_options (plan_id, date, slot, label, proposed_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(plan_id, date, slot)
         DO UPDATE SET label = CASE WHEN excluded.label != '' THEN excluded.label ELSE poll_options.label END
       `)
-      .run(planId, date, label.trim(), proposedBy, now);
+      .run(planId, date, cleanSlot, label.trim(), proposedBy, now);
     this.touchPlanActivity(planId);
   }
 
-  removePollOption(planId: string, date: string): void {
+  removePollOption(planId: string, date: string, slot: AvailabilitySlot = 'all'): void {
+    // Whole-day plans remove the entire date (v2 semantics); slot plans only the (date, slot) option
+    const wholeDay = !isSlotGranularity(this.getPlanGranularity(planId));
+    const cleanSlot: AvailabilitySlot = slot || 'all';
     this.db.exec('BEGIN');
     try {
-      this.db.prepare('DELETE FROM poll_options WHERE plan_id = ? AND date = ?').run(planId, date);
-      this.db.prepare('DELETE FROM votes WHERE plan_id = ? AND date = ?').run(planId, date);
+      if (wholeDay) {
+        this.db.prepare('DELETE FROM poll_options WHERE plan_id = ? AND date = ?').run(planId, date);
+        this.db.prepare('DELETE FROM votes WHERE plan_id = ? AND date = ?').run(planId, date);
+      } else {
+        this.db
+          .prepare('DELETE FROM poll_options WHERE plan_id = ? AND date = ? AND slot = ?')
+          .run(planId, date, cleanSlot);
+        this.db
+          .prepare('DELETE FROM votes WHERE plan_id = ? AND date = ? AND slot = ?')
+          .run(planId, date, cleanSlot);
+      }
       this.db.exec('COMMIT');
       this.touchPlanActivity(planId);
     } catch (err) {
@@ -1130,12 +1293,18 @@ export class ShalendarDB {
   toggleVote(
     planId: string,
     participantId: string,
-    date: string
+    date: string,
+    slot: AvailabilitySlot = 'all'
   ): { voted: boolean } {
     const planRow = this.db
-      .prepare('SELECT voting_open, voting_deadline, max_votes_per_user FROM plans WHERE id = ?')
+      .prepare('SELECT voting_open, voting_deadline, max_votes_per_user, granularity FROM plans WHERE id = ?')
       .get(planId) as Record<string, unknown> | undefined;
     if (!planRow) throw new Error('Quedada no encontrada');
+    const granularity: PlanGranularity =
+      planRow.granularity === 'meals' ? 'meals' : planRow.granularity === 'slots' ? 'slots' : 'day';
+    // Whole-day plans vote per date (v2 semantics), also matching votes left on a slot by a granularity switch
+    const wholeDay = !isSlotGranularity(granularity);
+    const cleanSlot = resolveVoteSlot(granularity, slot);
     const isOpen = isVotingEffectivelyOpen({
       votingOpen: Number(planRow.voting_open) === 1,
       votingDeadline: planRow.voting_deadline ? String(planRow.voting_deadline) : null,
@@ -1151,14 +1320,24 @@ export class ShalendarDB {
       throw new Error('Participante no encontrado');
     }
 
-    const existing = this.db
-      .prepare('SELECT 1 FROM votes WHERE plan_id = ? AND participant_id = ? AND date = ?')
-      .get(planId, participantId, date);
+    const existing = wholeDay
+      ? this.db
+          .prepare('SELECT 1 FROM votes WHERE plan_id = ? AND participant_id = ? AND date = ? LIMIT 1')
+          .get(planId, participantId, date)
+      : this.db
+          .prepare('SELECT 1 FROM votes WHERE plan_id = ? AND participant_id = ? AND date = ? AND slot = ?')
+          .get(planId, participantId, date, cleanSlot);
 
     if (existing) {
-      this.db
-        .prepare('DELETE FROM votes WHERE plan_id = ? AND participant_id = ? AND date = ?')
-        .run(planId, participantId, date);
+      if (wholeDay) {
+        this.db
+          .prepare('DELETE FROM votes WHERE plan_id = ? AND participant_id = ? AND date = ?')
+          .run(planId, participantId, date);
+      } else {
+        this.db
+          .prepare('DELETE FROM votes WHERE plan_id = ? AND participant_id = ? AND date = ? AND slot = ?')
+          .run(planId, participantId, date, cleanSlot);
+      }
       this.touchPlanActivity(planId);
       return { voted: false };
     }
@@ -1176,10 +1355,10 @@ export class ShalendarDB {
     }
 
     const now = new Date().toISOString();
-    this.nominateDate(planId, date, '', participantId);
+    this.nominateDate(planId, date, '', participantId, cleanSlot);
     this.db
-      .prepare('INSERT INTO votes (plan_id, participant_id, date, created_at) VALUES (?, ?, ?, ?)')
-      .run(planId, participantId, date, now);
+      .prepare('INSERT INTO votes (plan_id, participant_id, date, slot, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(planId, participantId, date, cleanSlot, now);
 
     this.touchPlanActivity(planId);
     return { voted: true };
@@ -1581,6 +1760,7 @@ export class ShalendarDB {
       requiredParticipantIds?: string[];
       confirmedDate?: string | null;
       confirmedEndDate?: string | null;
+      confirmedSlot?: SpecificSlot | null;
       confirmedTime?: string | null;
       confirmedDurationMinutes?: number;
       confirmedTimezone?: string | null;
@@ -1654,6 +1834,15 @@ export class ShalendarDB {
           : row.confirmed_end_date
             ? String(row.confirmed_end_date)
             : null;
+    const rawExistingSlot = row.confirmed_slot ? String(row.confirmed_slot) : null;
+    const nextConfirmedSlot: SpecificSlot | null =
+      updates.confirmedSlot !== undefined
+        ? updates.confirmedSlot
+        : nextConfirmedDate === null
+          ? null
+          : isSpecificSlot(rawExistingSlot)
+            ? rawExistingSlot
+            : null;
     const nextConfirmedTime =
       updates.confirmedTime !== undefined
         ? updates.confirmedTime
@@ -1673,6 +1862,7 @@ export class ShalendarDB {
     validatePlanDates({
       startMonth: nextStartMonth, endMonth: nextEndMonth, votingDeadline: nextDeadline,
       confirmedDate: nextConfirmedDate, confirmedEndDate: nextConfirmedEndDate,
+      confirmedSlot: nextConfirmedSlot,
       confirmedTime: nextConfirmedTime, confirmedTimezone: nextConfirmedTimezone,
     });
     const nextRetentionPolicy: RetentionPolicy = isDemo
@@ -1729,7 +1919,7 @@ export class ShalendarDB {
             start_month = ?, end_month = ?, max_votes_per_user = ?, voting_open = ?,
             voting_deadline = ?, blind_voting = ?, granularity = ?, enabled_slots = ?, duration_days = ?,
             holiday_country = ?, required_participant_ids = ?,
-            confirmed_date = ?, confirmed_end_date = ?, confirmed_time = ?,
+            confirmed_date = ?, confirmed_end_date = ?, confirmed_slot = ?, confirmed_time = ?,
             confirmed_duration_minutes = ?, confirmed_timezone = ?,
             retention_policy = ?, retention_days = ?, last_activity_at = ?, expires_at = ?
         WHERE id = ?
@@ -1752,6 +1942,7 @@ export class ShalendarDB {
         nextRequiredIds,
         nextConfirmedDate,
         nextConfirmedEndDate,
+        nextConfirmedSlot,
         nextConfirmedTime,
         nextConfirmedDuration,
         nextConfirmedTimezone,

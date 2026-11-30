@@ -1,5 +1,6 @@
 import type {
   AvailabilityEntry,
+  AvailabilitySlot,
   AvailabilityStatus,
   DateRangeSummary,
   DayPartSlot,
@@ -13,6 +14,7 @@ import type {
   SlotDaySummary,
   SpecificSlot,
   VoteEntry,
+  VotingCandidate,
 } from './types.js';
 import { getHolidayInfo } from './holidays.js';
 
@@ -34,7 +36,7 @@ export const AVATAR_EMOJIS = [
 ];
 
 export const PLAN_EMOJIS = [
-  '🍕', '🏔️', '🍻', '🏖️', '🎲', '🎬', '☕', '✈️', '🎸', '🍝', '🎉', '🏕️',
+  '🍕', '🏔️', '🍻', '🏖️', '🎲', '🎬', '☕', '✈️', '🎸', '🍝', '🎉', '🏕️', '🎾', '💻',
 ];
 
 export interface TimeSlotMeta {
@@ -95,6 +97,25 @@ export const MEAL_SLOTS_EN: typeof MEAL_SLOTS = [
 
 export function isSlotGranularity(granularity: PlanGranularity): boolean {
   return granularity === 'slots' || granularity === 'meals';
+}
+
+export function isSpecificSlot(slot: string | null | undefined): slot is SpecificSlot {
+  return Boolean(slot && (ALL_SPECIFIC_SLOT_IDS as readonly string[]).includes(slot));
+}
+
+export function makeVoteKey(date: string, slot: AvailabilitySlot = 'all'): string {
+  return `${date}:${slot || 'all'}`;
+}
+
+/**
+ * Slot a vote/nomination is stored and matched under: whole-day plans always work per date
+ * (`'all'`, exactly like v2), slot/meal plans keep the requested slot (default `'all'`).
+ */
+export function resolveVoteSlot(
+  granularity: PlanGranularity,
+  slot: AvailabilitySlot | null | undefined
+): AvailabilitySlot {
+  return isSlotGranularity(granularity) ? slot || 'all' : 'all';
 }
 
 export function getPresetSlotIds(granularity: PlanGranularity): SpecificSlot[] {
@@ -461,7 +482,16 @@ export function computeDaySummaries(params: {
       : participants;
   const activeIds = new Set(activeParticipants.map((p) => p.id));
   const participantById = new Map(participants.map((p) => [p.id, p]));
-  const pollOptionByDate = new Map(pollOptions.map((o) => [o.date, o]));
+  const pollOptionsByDate = new Map<string, PollOption[]>();
+  const pollOptionByDateSlot = new Map<string, PollOption>();
+  for (const o of pollOptions) {
+    const slot: AvailabilitySlot = o.slot || 'all';
+    const normalized: PollOption = { ...o, slot };
+    const list = pollOptionsByDate.get(o.date) ?? [];
+    list.push(normalized);
+    pollOptionsByDate.set(o.date, list);
+    pollOptionByDateSlot.set(`${o.date}:${slot}`, normalized);
+  }
 
   const validRequiredIds = requiredParticipantIds.filter((id) => participantById.has(id));
   const useSlots = isSlotGranularity(granularity);
@@ -487,12 +517,19 @@ export function computeDaySummaries(params: {
   }
 
   const votesByDate = new Map<string, Participant[]>();
+  const votesByDateSlot = new Map<string, Participant[]>();
   for (const v of votes) {
     const p = participantById.get(v.participantId);
     if (!p) continue;
+    const slot: AvailabilitySlot = v.slot || 'all';
     const arr = votesByDate.get(v.date) ?? [];
     arr.push(p);
     votesByDate.set(v.date, arr);
+
+    const slotKey = `${v.date}:${slot}`;
+    const slotArr = votesByDateSlot.get(slotKey) ?? [];
+    slotArr.push(p);
+    votesByDateSlot.set(slotKey, slotArr);
   }
 
   const result = new Map<string, DaySummary>();
@@ -550,6 +587,8 @@ export function computeDaySummaries(params: {
           maybe: sMaybe,
           no: sNo,
           pending: sPending,
+          votes: votesByDateSlot.get(`${date}:${slotKey}`) ?? [],
+          pollOption: pollOptionByDateSlot.get(`${date}:${slotKey}`) ?? null,
           score: sScore,
           ratio: sRatio,
           allRequiredAvailable: sAllRequiredAvailable,
@@ -615,6 +654,14 @@ export function computeDaySummaries(params: {
       const allFilteredAvailable =
         activeIds.size > 0 && yes.length === activeParticipants.length;
 
+      const datePollOptions = pollOptionsByDate.get(date) ?? [];
+      const primaryPollOption =
+        (activeSlotFilter ? pollOptionByDateSlot.get(`${date}:${activeSlotFilter}`) : undefined) ??
+        (bestSlot ? pollOptionByDateSlot.get(`${date}:${bestSlot}`) : undefined) ??
+        pollOptionByDateSlot.get(`${date}:all`) ??
+        datePollOptions[0] ??
+        null;
+
       result.set(date, {
         date,
         yes,
@@ -622,7 +669,8 @@ export function computeDaySummaries(params: {
         no,
         pending,
         votes: votesByDate.get(date) ?? [],
-        pollOption: pollOptionByDate.get(date) ?? null,
+        pollOption: primaryPollOption,
+        pollOptions: datePollOptions,
         score,
         ratio,
         allFilteredAvailable,
@@ -671,6 +719,7 @@ export function computeDaySummaries(params: {
     const allFilteredAvailable =
       activeIds.size > 0 && yes.length === activeParticipants.length;
 
+    const datePollOptions = pollOptionsByDate.get(date) ?? [];
     result.set(date, {
       date,
       yes,
@@ -678,7 +727,8 @@ export function computeDaySummaries(params: {
       no,
       pending,
       votes: votesByDate.get(date) ?? [],
-      pollOption: pollOptionByDate.get(date) ?? null,
+      pollOption: pollOptionByDateSlot.get(`${date}:all`) ?? datePollOptions[0] ?? null,
+      pollOptions: datePollOptions,
       score,
       ratio,
       allFilteredAvailable,
@@ -743,6 +793,222 @@ export function rankBestDates(
   });
 
   return list.slice(0, limit);
+}
+
+/**
+ * Ranks voting candidates by `(date, slot)` for slot/meal plans, or by `(date, 'all')` for whole-day plans.
+ * Preserves legacy `'all'` votes/nominations on slot plans so historical data never disappears.
+ */
+export function rankVotingCandidates(params: {
+  summaries: Map<string, DaySummary>;
+  participants: Participant[];
+  votes: VoteEntry[];
+  pollOptions: PollOption[];
+  granularity: PlanGranularity;
+  enabledSlots?: readonly SpecificSlot[] | null;
+  filterParticipantIds?: string[];
+  requiredParticipantIds?: string[];
+  limit?: number;
+  mode?: RankingSortMode;
+  today?: string;
+}): VotingCandidate[] {
+  const {
+    summaries,
+    participants,
+    votes,
+    pollOptions,
+    granularity,
+    enabledSlots = null,
+    filterParticipantIds = [],
+    requiredParticipantIds = [],
+    limit = 12,
+    mode = 'smart',
+    today = formatDateISO(new Date()),
+  } = params;
+
+  const participantById = new Map(participants.map((p) => [p.id, p]));
+  const validRequiredIds = requiredParticipantIds.filter((id) => participantById.has(id));
+  const hasRequired = validRequiredIds.length > 0;
+
+  if (!isSlotGranularity(granularity)) {
+    return rankBestDates(summaries, limit, mode, hasRequired, today).map((s) => ({
+      key: makeVoteKey(s.date, 'all'),
+      date: s.date,
+      slot: 'all',
+      yes: s.yes,
+      maybe: s.maybe,
+      no: s.no,
+      pending: s.pending,
+      votes: s.votes,
+      pollOption: s.pollOption,
+      score: s.score,
+      ratio: s.ratio,
+      allFilteredAvailable: s.allFilteredAvailable,
+      allRequiredAvailable: s.allRequiredAvailable,
+    }));
+  }
+
+  const filterSet = new Set(filterParticipantIds);
+  const activeParticipants =
+    filterSet.size > 0
+      ? participants.filter((p) => filterSet.has(p.id))
+      : participants;
+  const activeCount = activeParticipants.length;
+
+  const planSlotIds = normalizeEnabledSlots(granularity, enabledSlots);
+  const slotOrder = new Map<string, number>();
+  planSlotIds.forEach((slotId, i) => slotOrder.set(slotId, i));
+  ALL_SPECIFIC_SLOT_IDS.forEach((slotId) => {
+    if (!slotOrder.has(slotId)) slotOrder.set(slotId, slotOrder.size);
+  });
+  slotOrder.set('all', slotOrder.size);
+
+  const votesByKey = new Map<string, Participant[]>();
+  const extraSlotsByDate = new Map<string, Set<AvailabilitySlot>>();
+  for (const v of votes) {
+    const p = participantById.get(v.participantId);
+    if (!p) continue;
+    const slot: AvailabilitySlot = v.slot || 'all';
+    const key = makeVoteKey(v.date, slot);
+    const list = votesByKey.get(key) ?? [];
+    list.push(p);
+    votesByKey.set(key, list);
+
+    if (!planSlotIds.includes(slot as SpecificSlot)) {
+      const set = extraSlotsByDate.get(v.date) ?? new Set();
+      set.add(slot);
+      extraSlotsByDate.set(v.date, set);
+    }
+  }
+
+  const pollOptionByKey = new Map<string, PollOption>();
+  for (const o of pollOptions) {
+    const slot: AvailabilitySlot = o.slot || 'all';
+    const key = makeVoteKey(o.date, slot);
+    pollOptionByKey.set(key, { ...o, slot });
+
+    if (!planSlotIds.includes(slot as SpecificSlot)) {
+      const set = extraSlotsByDate.get(o.date) ?? new Set();
+      set.add(slot);
+      extraSlotsByDate.set(o.date, set);
+    }
+  }
+
+  const allDates = new Set<string>();
+  for (const d of summaries.keys()) allDates.add(d);
+  for (const v of votes) allDates.add(v.date);
+  for (const o of pollOptions) allDates.add(o.date);
+
+  const candidates: VotingCandidate[] = [];
+
+  for (const date of allDates) {
+    if (date < today) continue;
+    const daySum = summaries.get(date);
+    const slotsToCheck: AvailabilitySlot[] = [...planSlotIds];
+    const extras = extraSlotsByDate.get(date);
+    if (extras) {
+      for (const s of extras) {
+        if (!slotsToCheck.includes(s)) slotsToCheck.push(s);
+      }
+    }
+
+    for (const slot of slotsToCheck) {
+      const key = makeVoteKey(date, slot);
+      const slotVotes = votesByKey.get(key) ?? [];
+      const slotPollOption = pollOptionByKey.get(key) ?? null;
+
+      let yes: Participant[];
+      let maybe: Participant[];
+      let no: Participant[];
+      let pending: Participant[];
+      let score: number;
+      let ratio: number;
+      let allRequiredAvailable: boolean;
+      let allFilteredAvailable: boolean;
+
+      if (slot !== 'all' && daySum?.slots?.[slot]) {
+        const sSum = daySum.slots[slot]!;
+        yes = sSum.yes;
+        maybe = sSum.maybe;
+        no = sSum.no;
+        pending = sSum.pending;
+        score = sSum.score;
+        ratio = sSum.ratio;
+        allRequiredAvailable = sSum.allRequiredAvailable;
+        allFilteredAvailable = activeCount > 0 && yes.length === activeCount;
+      } else if (slot === 'all' && daySum) {
+        yes = daySum.yes;
+        maybe = daySum.maybe;
+        no = daySum.no;
+        pending = daySum.pending;
+        score = daySum.score;
+        ratio = daySum.ratio;
+        allRequiredAvailable = daySum.allRequiredAvailable;
+        allFilteredAvailable = daySum.allFilteredAvailable;
+      } else {
+        yes = [];
+        maybe = [];
+        no = [];
+        pending = activeParticipants;
+        score = 0;
+        ratio = 0;
+        allRequiredAvailable = !hasRequired;
+        allFilteredAvailable = false;
+      }
+
+      if (yes.length === 0 && maybe.length === 0 && slotVotes.length === 0 && slotPollOption === null) {
+        continue;
+      }
+
+      candidates.push({
+        key,
+        date,
+        slot,
+        yes,
+        maybe,
+        no,
+        pending,
+        votes: slotVotes,
+        pollOption: slotPollOption,
+        score,
+        ratio,
+        allFilteredAvailable,
+        allRequiredAvailable,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (mode === 'smart') {
+      if (hasRequired && a.allRequiredAvailable !== b.allRequiredAvailable) {
+        return a.allRequiredAvailable ? -1 : 1;
+      }
+      const smartA = a.score * 1.15 + a.votes.length * 0.85 - a.no.length * 0.25;
+      const smartB = b.score * 1.15 + b.votes.length * 0.85 - b.no.length * 0.25;
+      if (Math.abs(smartB - smartA) > 0.001) return smartB - smartA;
+      if (b.votes.length !== a.votes.length) return b.votes.length - a.votes.length;
+      if (b.yes.length !== a.yes.length) return b.yes.length - a.yes.length;
+    } else if (mode === 'availability') {
+      if (hasRequired && a.allRequiredAvailable !== b.allRequiredAvailable) {
+        return a.allRequiredAvailable ? -1 : 1;
+      }
+      if (b.yes.length !== a.yes.length) return b.yes.length - a.yes.length;
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.no.length !== b.no.length) return a.no.length - b.no.length;
+      if (b.votes.length !== a.votes.length) return b.votes.length - a.votes.length;
+    } else {
+      if (b.votes.length !== a.votes.length) return b.votes.length - a.votes.length;
+      if (b.yes.length !== a.yes.length) return b.yes.length - a.yes.length;
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.no.length !== b.no.length) return a.no.length - b.no.length;
+    }
+
+    const dateCmp = a.date.localeCompare(b.date);
+    if (dateCmp !== 0) return dateCmp;
+    return (slotOrder.get(a.slot) ?? 99) - (slotOrder.get(b.slot) ?? 99);
+  });
+
+  return candidates.slice(0, limit);
 }
 
 /**

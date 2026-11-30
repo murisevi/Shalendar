@@ -14,6 +14,8 @@ import {
   getPlanTimeSlots,
   getSlotMeta,
   isSlotGranularity,
+  isSpecificSlot,
+  makeVoteKey,
 } from '../../shared/dates';
 import { useI18n } from '../lib/i18n';
 import { Avatar } from './Avatar';
@@ -32,7 +34,7 @@ interface ComparisonMatrixProps {
   votingOpen?: boolean;
   blindVotingHidden?: boolean;
   onSelectDate: (date: string) => void;
-  onToggleVote: (date: string) => void;
+  onToggleVote: (date: string, slot?: AvailabilitySlot) => void;
   onCycleMyStatus: (date: string, nextStatus: AvailabilityStatus | null) => void;
   onCycleMySlotStatus?: (
     date: string,
@@ -40,6 +42,7 @@ interface ComparisonMatrixProps {
     nextStatus: AvailabilityStatus | null
   ) => void;
   myVotedDates: Set<string>;
+  myVotedKeys?: Set<string>;
 }
 
 const CYCLE_ORDER: Array<AvailabilityStatus | null> = ['yes', 'maybe', 'no', null];
@@ -62,6 +65,7 @@ export function ComparisonMatrix({
   onCycleMyStatus,
   onCycleMySlotStatus,
   myVotedDates,
+  myVotedKeys,
 }: ComparisonMatrixProps) {
   const { language, t } = useI18n();
   const useSlots = isSlotGranularity(granularity);
@@ -340,11 +344,22 @@ export function ComparisonMatrix({
                 {t.matrix.totalAndVotes}
               </td>
               {columns.map((col) => {
-                const voted = myVotedDates.has(col.date);
+                const voteSlot: AvailabilitySlot = useSlots
+                  ? activeSlot !== 'all'
+                    ? activeSlot
+                    : col.bestSlot ?? 'all'
+                  : 'all';
+                const voted = myVotedKeys
+                  ? myVotedKeys.has(makeVoteKey(col.date, voteSlot))
+                  : myVotedDates.has(col.date);
                 const colYesCount =
                   useSlots && activeSlot !== 'all'
                     ? (col.slots?.[activeSlot]?.yes.length ?? 0)
                     : col.yes.length;
+                const colVoteCount =
+                  useSlots && isSpecificSlot(voteSlot)
+                    ? (col.slots?.[voteSlot]?.votes?.length ?? 0)
+                    : col.votes.length;
                 return (
                   <td key={col.date} className="pt-2 text-center">
                     <div className="space-y-1">
@@ -354,7 +369,7 @@ export function ComparisonMatrix({
                       <button
                         type="button"
                         disabled={!votingOpen}
-                        onClick={() => onToggleVote(col.date)}
+                        onClick={() => onToggleVote(col.date, voteSlot)}
                         className={`inline-flex items-center justify-center gap-0.5 rounded-lg border px-2 py-0.5 text-[11px] font-bold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                           voted
                             ? 'border-amber-400 bg-amber-400 text-amber-950'
@@ -362,7 +377,7 @@ export function ComparisonMatrix({
                         }`}
                       >
                         <Star className={`h-3 w-3 ${voted ? 'fill-current' : ''}`} />
-                        {blindVotingHidden ? (voted ? '✓' : '·') : col.votes.length}
+                        {blindVotingHidden ? (voted ? '✓' : '·') : colVoteCount}
                       </button>
                     </div>
                   </td>

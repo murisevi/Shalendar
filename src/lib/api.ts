@@ -3,6 +3,7 @@ import type {
   AddChecklistItemRequest,
   AddCommentRequest,
   AddSubPollOptionRequest,
+  AvailabilitySlot,
   ClaimParticipantRequest,
   CreatePlanRequest,
   CreatePlanResponse,
@@ -47,6 +48,15 @@ export interface PublicPlanSummary {
   expiresAt?: string | null;
 }
 
+export interface HealthStatusResponse {
+  ok: boolean;
+  driver: 'postgres' | 'sqlite';
+  persistentStorage?: boolean;
+  latencyMs?: number;
+  error?: string;
+  time?: string;
+}
+
 function authHeaders(slug?: string): Record<string, string> {
   if (!slug) return {};
   const headers: Record<string, string> = {};
@@ -79,6 +89,17 @@ async function requestJson<T>(url: string, init?: RequestInit, slug?: string): P
 }
 
 export const api = {
+  async getHealth(): Promise<HealthStatusResponse> {
+    const res = await fetch('/api/health', {
+      headers: { Accept: 'application/json' },
+    });
+    const data = (await res.json().catch(() => null)) as HealthStatusResponse | null;
+    if (!data || typeof data.ok !== 'boolean') {
+      throw new ApiError(`Error ${res.status}`, res.status);
+    }
+    return data;
+  },
+
   listPublicPlans(): Promise<{ plans: PublicPlanSummary[] }> {
     return requestJson('/api/plans');
   },
@@ -180,10 +201,12 @@ export const api = {
 
   removePollOption(
     slug: string,
-    date: string
+    date: string,
+    slot?: AvailabilitySlot
   ): Promise<{ snapshot: PlanSnapshot }> {
+    const qs = slot && slot !== 'all' ? `?slot=${encodeURIComponent(slot)}` : '';
     return requestJson(
-      `/api/plans/${encodeURIComponent(slug)}/poll-options/${encodeURIComponent(date)}`,
+      `/api/plans/${encodeURIComponent(slug)}/poll-options/${encodeURIComponent(date)}${qs}`,
       { method: 'DELETE' },
       slug
     );

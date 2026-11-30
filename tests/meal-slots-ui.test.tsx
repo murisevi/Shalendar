@@ -71,8 +71,8 @@ async function enter(input: HTMLInputElement | HTMLTextAreaElement, value: strin
 }
 
 function buttonByText(text: string): HTMLButtonElement {
-  const found = Array.from(container.querySelectorAll('button')).find((b) =>
-    b.textContent?.includes(text)
+  const found = Array.from(container.querySelectorAll('button')).find(
+    (b) => !b.hasAttribute('data-template-id') && b.textContent?.includes(text)
   );
   if (!found) throw new Error(`Button containing "${text}" not found`);
   return found;

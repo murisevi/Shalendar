@@ -17,7 +17,7 @@ export const DATABASE_URL_ENV_KEYS = [
   'POSTGRES_URI_ADMIN',
 ] as const;
 
-export type DatabaseUrlEnvKey = (typeof DATABASE_URL_ENV_KEYS)[number];
+export type DatabaseUrlEnvKey = (typeof DATABASE_URL_ENV_KEYS)[number] | string;
 
 export interface PersistenceConfig {
   databaseUrl: string;
@@ -61,6 +61,20 @@ function isUnresolvedTemplatePlaceholder(value: string): boolean {
   return /^\$\{.+\}$/.test(value);
 }
 
+const NORTHFLANK_POSTGRES_ENV_REGEX = /^NF_[A-Z0-9_]+_(POSTGRES_URI|DATABASE_URL)$/i;
+const POSTGRES_URL_SCHEME_REGEX = /^postgres(?:ql)?:\/\//i;
+
+/**
+ * Lower is better. Northflank addons also inject JDBC (`jdbc:postgresql://…`, unusable by node-pg)
+ * and public `EXTERNAL_` URIs next to the private one, so the internal `_POSTGRES_URI` must win.
+ */
+function northflankKeyPriority(key: string): number {
+  const upper = key.toUpperCase();
+  if (upper.includes('JDBC')) return 99;
+  const external = upper.includes('EXTERNAL') ? 2 : 0;
+  return external + (upper.endsWith('_POSTGRES_URI') ? 0 : 1);
+}
+
 function resolveDatabaseUrl(env: Record<string, string | undefined>): {
   databaseUrl: string;
   databaseUrlSource: DatabaseUrlEnvKey | null;
@@ -75,6 +89,27 @@ function resolveDatabaseUrl(env: Record<string, string | undefined>): {
       unresolved.push(key);
       continue;
     }
+    return {
+      databaseUrl: raw,
+      databaseUrlSource: key,
+      unresolvedDatabaseUrlVars: unresolved,
+    };
+  }
+
+  // Auto-detect Northflank addon-injected PostgreSQL URI / DATABASE_URL env vars (NF_*_POSTGRES_URI / NF_*_DATABASE_URL)
+  const nfKeys = Object.keys(env)
+    .filter((key) => NORTHFLANK_POSTGRES_ENV_REGEX.test(key) && northflankKeyPriority(key) < 99)
+    .sort((a, b) => northflankKeyPriority(a) - northflankKeyPriority(b) || a.localeCompare(b));
+
+  for (const key of nfKeys) {
+    const raw = (env[key] ?? '').trim();
+    if (!raw) continue;
+    if (isUnresolvedTemplatePlaceholder(raw)) {
+      unresolved.push(key);
+      continue;
+    }
+    // Only accept real PostgreSQL connection strings (never JDBC or other schemes)
+    if (!POSTGRES_URL_SCHEME_REGEX.test(raw)) continue;
     return {
       databaseUrl: raw,
       databaseUrlSource: key,

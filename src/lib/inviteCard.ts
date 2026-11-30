@@ -1,5 +1,5 @@
 import type { Language, Participant, Plan, RsvpEntry } from '../../shared/types';
-import { formatDateLong, formatDateRange } from '../../shared/dates';
+import { formatDateLong, formatDateRange, getSlotMeta } from '../../shared/dates';
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -139,8 +139,9 @@ export async function generateInviteCardBlob(params: {
   ctx.lineWidth = 2;
   ctx.stroke();
 
+  const slotSuffix = plan.confirmedSlot ? ` · ${getSlotMeta(plan.confirmedSlot, lang).label}` : '';
   const dateText = plan.confirmedDate
-    ? `${plan.confirmedEndDate ? formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang) : formatDateLong(plan.confirmedDate, lang)}${plan.confirmedTime ? ` · ${plan.confirmedTime}` : ''}`
+    ? `${plan.confirmedEndDate ? formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang) : formatDateLong(plan.confirmedDate, lang)}${slotSuffix}${plan.confirmedTime ? ` · ${plan.confirmedTime}` : ''}`
     : isEn
       ? 'Date TBD · Jump in and vote!'
       : 'Fecha por decidir · ¡Entra y vota!';

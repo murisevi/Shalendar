@@ -18,6 +18,7 @@ import type {
   RetentionPolicy,
   RsvpEntry,
   RsvpStatus,
+  SpecificSlot,
   SubPoll,
   SubPollCategory,
   SubPollOption,
@@ -29,8 +30,11 @@ import {
   addMonthsISO,
   formatDateISO,
   formatMonthISO,
+  isSlotGranularity,
+  isSpecificSlot,
   isVotingEffectivelyOpen,
   normalizeEnabledSlots,
+  resolveVoteSlot,
 } from '../../shared/dates.js';
 import {
   computeExpiresAt,
@@ -82,14 +86,49 @@ function hashPin(participantId: string, pin: string): string {
 
 function toIso(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : value;
+  }
   return new Date().toISOString();
 }
 
 function toIsoOrNull(value: unknown): string | null {
   if (value === null || value === undefined || value === '') return null;
   if (value instanceof Date) return value.toISOString();
-  return String(value);
+  const str = String(value);
+  const ms = Date.parse(str);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : str;
+}
+
+function asRowArray(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) return value as Record<string, unknown>[];
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function asRowObject(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function parseRequiredIds(value: unknown): string[] {
@@ -173,6 +212,9 @@ export class PostgresShalendarStore implements ShalendarStore {
       requiredParticipantIds: parseRequiredIds(row.required_participant_ids),
       confirmedDate: row.confirmed_date ? String(row.confirmed_date) : null,
       confirmedEndDate: row.confirmed_end_date ? String(row.confirmed_end_date) : null,
+      confirmedSlot: isSpecificSlot(row.confirmed_slot ? String(row.confirmed_slot) : null)
+        ? (String(row.confirmed_slot) as SpecificSlot)
+        : null,
       confirmedTime: row.confirmed_time ? String(row.confirmed_time) : null,
       confirmedDurationMinutes: Number(row.confirmed_duration_minutes ?? 180),
       confirmedTimezone: row.confirmed_timezone ? String(row.confirmed_timezone) : null,
@@ -193,7 +235,7 @@ export class PostgresShalendarStore implements ShalendarStore {
       avatarColor: String(row.avatar_color),
       avatarEmoji: String(row.avatar_emoji),
       isOrganizer: Boolean(row.is_organizer),
-      hasPin: Boolean(row.pin_hash),
+      hasPin: row.has_pin !== undefined ? Boolean(row.has_pin) : Boolean(row.pin_hash),
       createdAt: toIso(row.created_at),
     };
   }
@@ -282,18 +324,46 @@ export class PostgresShalendarStore implements ShalendarStore {
   ): Promise<boolean> {
     if (!token) return false;
     const res = await this.pool.query(
-      'SELECT participant_token FROM participants WHERE id = $1 AND plan_id = $2',
+      'SELECT participant_token_hash, participant_token FROM participants WHERE id = $1 AND plan_id = $2',
       [participantId, planId]
     );
     const row = res.rows[0];
-    if (!row || !row.participant_token) return false;
-    return safeTimingEqual(String(row.participant_token), token);
+    if (!row) return false;
+    if (row.participant_token_hash) {
+      return verifyTokenHash(token, String(row.participant_token_hash));
+    }
+    if (row.participant_token) {
+      return safeTimingEqual(String(row.participant_token), token);
+    }
+    return false;
   }
 
   async getParticipantByToken(planId: string, token: string): Promise<Participant | null> {
     if (!token) return null;
-    const res = await this.pool.query('SELECT * FROM participants WHERE plan_id = $1', [planId]);
-    for (const r of res.rows) {
+    const tokenHash = hashToken(token);
+    const hashedRes = await this.pool.query(
+      'SELECT * FROM participants WHERE plan_id = $1 AND participant_token_hash = $2 LIMIT 1',
+      [planId, tokenHash]
+    );
+    const hashedRow = hashedRes.rows[0];
+    if (
+      hashedRow &&
+      hashedRow.participant_token_hash &&
+      verifyTokenHash(token, String(hashedRow.participant_token_hash))
+    ) {
+      return this.mapParticipant(hashedRow);
+    }
+
+    // Legacy fallback for pre-v3 rows storing only plaintext participant_token
+    const legacyRes = await this.pool.query(
+      `SELECT * FROM participants
+       WHERE plan_id = $1
+         AND (participant_token_hash IS NULL OR participant_token_hash = '')
+         AND participant_token IS NOT NULL
+         AND participant_token <> ''`,
+      [planId]
+    );
+    for (const r of legacyRes.rows) {
       if (r.participant_token && safeTimingEqual(String(r.participant_token), token)) {
         return this.mapParticipant(r);
       }
@@ -323,9 +393,16 @@ export class PostgresShalendarStore implements ShalendarStore {
     if (!safeTimingEqual(String(row.pin_hash), expected)) {
       throw new Error('El PIN no coincide. Inténtalo de nuevo.');
     }
+    // Rotate participant token on PIN recovery and store only its SHA-256 hash
+    const newToken = generateSecretToken();
+    const newTokenHash = hashToken(newToken);
+    await this.pool.query(
+      "UPDATE participants SET participant_token = '', participant_token_hash = $1 WHERE id = $2 AND plan_id = $3",
+      [newTokenHash, String(row.id), planId]
+    );
     return {
       participant: this.mapParticipant(row),
-      participantToken: String(row.participant_token),
+      participantToken: newToken,
     };
   }
 
@@ -333,77 +410,135 @@ export class PostgresShalendarStore implements ShalendarStore {
     slug: string,
     options?: { viewerParticipantId?: string | null; onlineParticipantIds?: string[]; includeAllVotes?: boolean }
   ): Promise<PlanSnapshot | null> {
-    const planRow = await this.fetchPlanRowBySlug(slug);
+    // S4: Consolidated single-query snapshot fetch via CTE + json_agg (avoids 12 parallel queries saturating poolMax=5)
+    const snapRes = await this.pool.query(
+      `
+        WITH target_plan AS (
+          SELECT * FROM plans WHERE slug = $1
+        )
+        SELECT
+          to_jsonb(p) AS plan_row,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.is_organizer DESC, t.created_at ASC)
+            FROM (
+              SELECT id, plan_id, name, avatar_color, avatar_emoji, is_organizer,
+                     (pin_hash IS NOT NULL) AS has_pin, created_at
+              FROM participants
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS participants,
+          COALESCE((
+            SELECT json_agg(row_to_json(t))
+            FROM (
+              SELECT participant_id, date, slot, status, note, updated_at
+              FROM availabilities
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS availabilities,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.date ASC, t.slot ASC)
+            FROM (
+              SELECT date, slot, label, proposed_by, created_at
+              FROM poll_options
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS poll_options,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.created_at ASC)
+            FROM (
+              SELECT participant_id, date, slot, created_at
+              FROM votes
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS votes,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.created_at DESC)
+            FROM (
+              SELECT id, participant_id, date, body, created_at
+              FROM comments
+              WHERE plan_id = p.id
+              ORDER BY created_at DESC
+              LIMIT 80
+            ) t
+          ), '[]'::json) AS comments,
+          COALESCE((
+            SELECT json_agg(row_to_json(t))
+            FROM (
+              SELECT participant_id, status, guests_count, note, updated_at
+              FROM rsvps
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS rsvps,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.created_at ASC)
+            FROM (
+              SELECT id, category, question, winner_option_id, created_at
+              FROM sub_polls
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS sub_polls,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.created_at ASC)
+            FROM (
+              SELECT id, poll_id, title, url, estimated_cost, proposed_by, created_at
+              FROM sub_poll_options
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS sub_poll_options,
+          COALESCE((
+            SELECT json_agg(row_to_json(t))
+            FROM (
+              SELECT option_id, participant_id
+              FROM sub_poll_votes
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS sub_poll_votes,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.completed ASC, t.created_at ASC)
+            FROM (
+              SELECT id, title, assigned_to, completed, created_by, created_at
+              FROM checklist_items
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS checklist_items,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.created_at ASC)
+            FROM (
+              SELECT id, driver_id, origin, seats_total, departure_time, notes, created_at
+              FROM carpool_rides
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS carpool_rides,
+          COALESCE((
+            SELECT json_agg(row_to_json(t) ORDER BY t.created_at ASC)
+            FROM (
+              SELECT ride_id, participant_id, created_at
+              FROM carpool_passengers
+              WHERE plan_id = p.id
+            ) t
+          ), '[]'::json) AS carpool_passengers
+        FROM target_plan p
+      `,
+      [slug]
+    );
+
+    const agg = snapRes.rows[0];
+    if (!agg) return null;
+    const planRow = asRowObject(agg.plan_row);
     if (!planRow) return null;
+
+    const isDemo = Boolean(planRow.is_demo);
+    const expiresAt = toIsoOrNull(planRow.expires_at);
+    if (!isDemo && isPlanExpired(expiresAt)) {
+      await this.pool.query('DELETE FROM plans WHERE id = $1', [String(planRow.id)]);
+      throw new PlanExpiredError();
+    }
+
     const plan = this.mapPlan(planRow);
 
-    const [
-      partRes,
-      availRes,
-      pollOptRes,
-      voteRes,
-      commentRes,
-      rsvpRes,
-      subPollRes,
-      subOptRes,
-      subVoteRes,
-      checkRes,
-      rideRes,
-      passRes,
-    ] = await Promise.all([
-      this.pool.query(
-        'SELECT * FROM participants WHERE plan_id = $1 ORDER BY is_organizer DESC, created_at ASC',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT participant_id, date, slot, status, note, updated_at FROM availabilities WHERE plan_id = $1',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT date, label, proposed_by, created_at FROM poll_options WHERE plan_id = $1 ORDER BY date ASC',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT participant_id, date, created_at FROM votes WHERE plan_id = $1 ORDER BY created_at ASC',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT id, participant_id, date, body, created_at FROM comments WHERE plan_id = $1 ORDER BY created_at DESC LIMIT 80',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT participant_id, status, guests_count, note, updated_at FROM rsvps WHERE plan_id = $1',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT id, category, question, winner_option_id, created_at FROM sub_polls WHERE plan_id = $1 ORDER BY created_at ASC',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT id, poll_id, title, url, estimated_cost, proposed_by, created_at FROM sub_poll_options WHERE plan_id = $1 ORDER BY created_at ASC',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT option_id, participant_id FROM sub_poll_votes WHERE plan_id = $1',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT id, title, assigned_to, completed, created_by, created_at FROM checklist_items WHERE plan_id = $1 ORDER BY completed ASC, created_at ASC',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT id, driver_id, origin, seats_total, departure_time, notes, created_at FROM carpool_rides WHERE plan_id = $1 ORDER BY created_at ASC',
-        [plan.id]
-      ),
-      this.pool.query(
-        'SELECT ride_id, participant_id FROM carpool_passengers WHERE plan_id = $1 ORDER BY created_at ASC',
-        [plan.id]
-      ),
-    ]);
+    const participants = asRowArray(agg.participants).map((r) => this.mapParticipant(r));
 
-    const participants = partRes.rows.map((r) => this.mapParticipant(r));
-
-    const availabilities: AvailabilityEntry[] = availRes.rows.map((r) => ({
+    const availabilities: AvailabilityEntry[] = asRowArray(agg.availabilities).map((r) => ({
       participantId: String(r.participant_id),
       date: String(r.date),
       slot: String(r.slot ?? 'all') as AvailabilitySlot,
@@ -412,16 +547,18 @@ export class PostgresShalendarStore implements ShalendarStore {
       updatedAt: toIso(r.updated_at),
     }));
 
-    const pollOptions: PollOption[] = pollOptRes.rows.map((r) => ({
+    const pollOptions: PollOption[] = asRowArray(agg.poll_options).map((r) => ({
       date: String(r.date),
+      slot: String(r.slot ?? 'all') as AvailabilitySlot,
       label: String(r.label ?? ''),
       proposedBy: r.proposed_by ? String(r.proposed_by) : null,
       createdAt: toIso(r.created_at),
     }));
 
-    const allVotes: VoteEntry[] = voteRes.rows.map((r) => ({
+    const allVotes: VoteEntry[] = asRowArray(agg.votes).map((r) => ({
       participantId: String(r.participant_id),
       date: String(r.date),
+      slot: String(r.slot ?? 'all') as AvailabilitySlot,
       createdAt: toIso(r.created_at),
     }));
 
@@ -435,7 +572,7 @@ export class PostgresShalendarStore implements ShalendarStore {
       ? { totalVotes: allVotes.length, votersCount: distinctVoters, hidden: true }
       : undefined;
 
-    const comments: CommentEntry[] = commentRes.rows.map((r) => ({
+    const comments: CommentEntry[] = asRowArray(agg.comments).map((r) => ({
       id: String(r.id),
       participantId: String(r.participant_id),
       date: r.date ? String(r.date) : null,
@@ -443,7 +580,7 @@ export class PostgresShalendarStore implements ShalendarStore {
       createdAt: toIso(r.created_at),
     }));
 
-    const rsvps: RsvpEntry[] = rsvpRes.rows.map((r) => ({
+    const rsvps: RsvpEntry[] = asRowArray(agg.rsvps).map((r) => ({
       participantId: String(r.participant_id),
       status: String(r.status) as RsvpStatus,
       guestsCount: Number(r.guests_count ?? 0),
@@ -452,7 +589,7 @@ export class PostgresShalendarStore implements ShalendarStore {
     }));
 
     const votersByOption = new Map<string, string[]>();
-    for (const v of subVoteRes.rows) {
+    for (const v of asRowArray(agg.sub_poll_votes)) {
       const oid = String(v.option_id);
       const arr = votersByOption.get(oid) ?? [];
       arr.push(String(v.participant_id));
@@ -460,7 +597,7 @@ export class PostgresShalendarStore implements ShalendarStore {
     }
 
     const optionsByPoll = new Map<string, SubPollOption[]>();
-    for (const o of subOptRes.rows) {
+    for (const o of asRowArray(agg.sub_poll_options)) {
       const pid = String(o.poll_id);
       const arr = optionsByPoll.get(pid) ?? [];
       arr.push({
@@ -476,7 +613,7 @@ export class PostgresShalendarStore implements ShalendarStore {
       optionsByPoll.set(pid, arr);
     }
 
-    const subPolls: SubPoll[] = subPollRes.rows.map((p) => ({
+    const subPolls: SubPoll[] = asRowArray(agg.sub_polls).map((p) => ({
       id: String(p.id),
       category: String(p.category) as SubPollCategory,
       question: String(p.question),
@@ -485,7 +622,7 @@ export class PostgresShalendarStore implements ShalendarStore {
       createdAt: toIso(p.created_at),
     }));
 
-    const checklist: ChecklistItem[] = checkRes.rows.map((r) => ({
+    const checklist: ChecklistItem[] = asRowArray(agg.checklist_items).map((r) => ({
       id: String(r.id),
       title: String(r.title),
       assignedTo: r.assigned_to ? String(r.assigned_to) : null,
@@ -495,14 +632,14 @@ export class PostgresShalendarStore implements ShalendarStore {
     }));
 
     const passByRide = new Map<string, string[]>();
-    for (const pr of passRes.rows) {
+    for (const pr of asRowArray(agg.carpool_passengers)) {
       const rid = String(pr.ride_id);
       const arr = passByRide.get(rid) ?? [];
       arr.push(String(pr.participant_id));
       passByRide.set(rid, arr);
     }
 
-    const carpools: CarpoolRide[] = rideRes.rows.map((r) => ({
+    const carpools: CarpoolRide[] = asRowArray(agg.carpool_rides).map((r) => ({
       id: String(r.id),
       driverId: String(r.driver_id),
       origin: String(r.origin),
@@ -634,6 +771,7 @@ export class PostgresShalendarStore implements ShalendarStore {
 
     const participantId = crypto.randomUUID();
     const participantToken = generateSecretToken();
+    const participantTokenHash = hashToken(participantToken);
     const pinHash =
       input.organizerPin && input.organizerPin.trim().length >= 4
         ? hashPin(participantId, input.organizerPin)
@@ -693,8 +831,8 @@ export class PostgresShalendarStore implements ShalendarStore {
         `
           INSERT INTO participants (
             id, plan_id, name, avatar_color, avatar_emoji, is_organizer,
-            participant_token, pin_hash, created_at
-          ) VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, $8::timestamptz)
+            participant_token, participant_token_hash, pin_hash, created_at
+          ) VALUES ($1, $2, $3, $4, $5, TRUE, '', $6, $7, $8::timestamptz)
           RETURNING *
         `,
         [
@@ -703,7 +841,7 @@ export class PostgresShalendarStore implements ShalendarStore {
           input.organizerName.trim(),
           input.organizerColor || AVATAR_COLORS[0],
           input.organizerEmoji || AVATAR_EMOJIS[0],
-          participantToken,
+          participantTokenHash,
           pinHash,
           createdAt,
         ]
@@ -744,6 +882,14 @@ export class PostgresShalendarStore implements ShalendarStore {
           `Ya hay alguien apuntado como «${String(existing.name)}». Usa otro nombre o recupera tu perfil con PIN.`
         );
       }
+      let tokenToReturn = existing.participant_token ? String(existing.participant_token) : '';
+      if (!tokenToReturn) {
+        tokenToReturn = generateSecretToken();
+        await this.pool.query(
+          "UPDATE participants SET participant_token = '', participant_token_hash = $1 WHERE id = $2",
+          [hashToken(tokenToReturn), String(existing.id)]
+        );
+      }
       if (input.avatarColor || input.avatarEmoji) {
         const updatedRes = await this.pool.query(
           'UPDATE participants SET avatar_color = $1, avatar_emoji = $2 WHERE id = $3 RETURNING *',
@@ -755,12 +901,12 @@ export class PostgresShalendarStore implements ShalendarStore {
         );
         return {
           participant: this.mapParticipant(updatedRes.rows[0]),
-          participantToken: String(updatedRes.rows[0].participant_token),
+          participantToken: tokenToReturn,
         };
       }
       return {
         participant: this.mapParticipant(existing),
-        participantToken: String(existing.participant_token),
+        participantToken: tokenToReturn,
       };
     }
 
@@ -774,6 +920,7 @@ export class PostgresShalendarStore implements ShalendarStore {
     const color = input.avatarColor || AVATAR_COLORS[idx % AVATAR_COLORS.length];
     const emoji = input.avatarEmoji || AVATAR_EMOJIS[idx % AVATAR_EMOJIS.length];
     const participantToken = generateSecretToken();
+    const participantTokenHash = hashToken(participantToken);
     const pinHash = input.pin && input.pin.trim().length >= 4 ? hashPin(id, input.pin) : null;
     const createdAt = new Date().toISOString();
 
@@ -783,11 +930,11 @@ export class PostgresShalendarStore implements ShalendarStore {
         `
           INSERT INTO participants (
             id, plan_id, name, avatar_color, avatar_emoji, is_organizer,
-            participant_token, pin_hash, created_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
+            participant_token, participant_token_hash, pin_hash, created_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, '', $7, $8, $9::timestamptz)
           RETURNING *
         `,
-        [id, planId, cleanName, color, emoji, Boolean(input.isOrganizer), participantToken, pinHash, createdAt]
+        [id, planId, cleanName, color, emoji, Boolean(input.isOrganizer), participantTokenHash, pinHash, createdAt]
       );
     } catch (err) {
       if ((err as { code?: string })?.code === '23505') {
@@ -947,45 +1094,79 @@ export class PostgresShalendarStore implements ShalendarStore {
     });
   }
 
+  private async fetchPlanGranularity(
+    planId: string,
+    client?: PgQueryClient
+  ): Promise<PlanGranularity> {
+    const runner = client ?? this.pool;
+    const res = await runner.query('SELECT granularity FROM plans WHERE id = $1', [planId]);
+    return asGranularity(res.rows[0]?.granularity);
+  }
+
   async nominateDate(
     planId: string,
     date: string,
     label = '',
-    proposedBy: string | null = null
+    proposedBy: string | null = null,
+    slot: AvailabilitySlot = 'all'
   ): Promise<void> {
     await this.assertParticipantInPlan(planId, proposedBy);
     const now = new Date().toISOString();
+    const cleanSlot = resolveVoteSlot(await this.fetchPlanGranularity(planId), slot);
     await this.pool.query(
       `
-        INSERT INTO poll_options (plan_id, date, label, proposed_by, created_at)
-        VALUES ($1, $2, $3, $4, $5::timestamptz)
-        ON CONFLICT (plan_id, date)
+        INSERT INTO poll_options (plan_id, date, slot, label, proposed_by, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6::timestamptz)
+        ON CONFLICT (plan_id, date, slot)
         DO UPDATE SET label = CASE WHEN EXCLUDED.label <> '' THEN EXCLUDED.label ELSE poll_options.label END
       `,
-      [planId, date, label.trim(), proposedBy, now]
+      [planId, date, cleanSlot, label.trim(), proposedBy, now]
     );
     await this.touchPlanActivity(planId);
   }
 
-  async removePollOption(planId: string, date: string): Promise<void> {
+  async removePollOption(
+    planId: string,
+    date: string,
+    slot: AvailabilitySlot = 'all'
+  ): Promise<void> {
+    const cleanSlot: AvailabilitySlot = slot || 'all';
     await withTransaction(this.pool, async (client) => {
-      await client.query('DELETE FROM poll_options WHERE plan_id = $1 AND date = $2', [
-        planId,
-        date,
-      ]);
-      await client.query('DELETE FROM votes WHERE plan_id = $1 AND date = $2', [planId, date]);
+      // Whole-day plans remove the entire date (v2 semantics); slot plans only the (date, slot) option
+      if (!isSlotGranularity(await this.fetchPlanGranularity(planId, client))) {
+        await client.query('DELETE FROM poll_options WHERE plan_id = $1 AND date = $2', [planId, date]);
+        await client.query('DELETE FROM votes WHERE plan_id = $1 AND date = $2', [planId, date]);
+      } else {
+        await client.query(
+          'DELETE FROM poll_options WHERE plan_id = $1 AND date = $2 AND slot = $3',
+          [planId, date, cleanSlot]
+        );
+        await client.query(
+          'DELETE FROM votes WHERE plan_id = $1 AND date = $2 AND slot = $3',
+          [planId, date, cleanSlot]
+        );
+      }
       await this.touchPlanActivity(planId, client);
     });
   }
 
-  async toggleVote(planId: string, participantId: string, date: string): Promise<{ voted: boolean }> {
+  async toggleVote(
+    planId: string,
+    participantId: string,
+    date: string,
+    slot: AvailabilitySlot = 'all'
+  ): Promise<{ voted: boolean }> {
     return withTransaction(this.pool, async (client) => {
       const planRes = await client.query(
-        'SELECT voting_open, voting_deadline, max_votes_per_user FROM plans WHERE id = $1',
+        'SELECT voting_open, voting_deadline, max_votes_per_user, granularity FROM plans WHERE id = $1',
         [planId]
       );
       const planRow = planRes.rows[0];
       if (!planRow) throw new Error('Quedada no encontrada');
+      const granularity = asGranularity(planRow.granularity);
+      // Whole-day plans vote per date (v2 semantics), also matching votes left on a slot by a granularity switch
+      const wholeDay = !isSlotGranularity(granularity);
+      const cleanSlot = resolveVoteSlot(granularity, slot);
 
       const isOpen = isVotingEffectivelyOpen({
         votingOpen: Boolean(planRow.voting_open),
@@ -999,15 +1180,27 @@ export class PostgresShalendarStore implements ShalendarStore {
       );
       if (partRes.rows.length === 0) throw new Error('Participante no encontrado');
 
-      const existing = await client.query(
-        'SELECT 1 FROM votes WHERE plan_id = $1 AND participant_id = $2 AND date = $3',
-        [planId, participantId, date]
-      );
+      const existing = wholeDay
+        ? await client.query(
+            'SELECT 1 FROM votes WHERE plan_id = $1 AND participant_id = $2 AND date = $3 LIMIT 1',
+            [planId, participantId, date]
+          )
+        : await client.query(
+            'SELECT 1 FROM votes WHERE plan_id = $1 AND participant_id = $2 AND date = $3 AND slot = $4',
+            [planId, participantId, date, cleanSlot]
+          );
       if (existing.rows.length > 0) {
-        await client.query(
-          'DELETE FROM votes WHERE plan_id = $1 AND participant_id = $2 AND date = $3',
-          [planId, participantId, date]
-        );
+        if (wholeDay) {
+          await client.query(
+            'DELETE FROM votes WHERE plan_id = $1 AND participant_id = $2 AND date = $3',
+            [planId, participantId, date]
+          );
+        } else {
+          await client.query(
+            'DELETE FROM votes WHERE plan_id = $1 AND participant_id = $2 AND date = $3 AND slot = $4',
+            [planId, participantId, date, cleanSlot]
+          );
+        }
         await this.touchPlanActivity(planId, client);
         return { voted: false };
       }
@@ -1028,19 +1221,19 @@ export class PostgresShalendarStore implements ShalendarStore {
       const now = new Date().toISOString();
       await client.query(
         `
-          INSERT INTO poll_options (plan_id, date, label, proposed_by, created_at)
-          VALUES ($1, $2, '', $3, $4::timestamptz)
-          ON CONFLICT (plan_id, date) DO NOTHING
+          INSERT INTO poll_options (plan_id, date, slot, label, proposed_by, created_at)
+          VALUES ($1, $2, $3, '', $4, $5::timestamptz)
+          ON CONFLICT (plan_id, date, slot) DO NOTHING
         `,
-        [planId, date, participantId, now]
+        [planId, date, cleanSlot, participantId, now]
       );
       await client.query(
         `
-          INSERT INTO votes (plan_id, participant_id, date, created_at)
-          VALUES ($1, $2, $3, $4::timestamptz)
-          ON CONFLICT (plan_id, participant_id, date) DO NOTHING
+          INSERT INTO votes (plan_id, participant_id, date, slot, created_at)
+          VALUES ($1, $2, $3, $4, $5::timestamptz)
+          ON CONFLICT (plan_id, participant_id, date, slot) DO NOTHING
         `,
-        [planId, participantId, date, now]
+        [planId, participantId, date, cleanSlot, now]
       );
       await this.touchPlanActivity(planId, client);
       return { voted: true };
@@ -1530,6 +1723,15 @@ export class PostgresShalendarStore implements ShalendarStore {
           : row.confirmed_end_date
             ? String(row.confirmed_end_date)
             : null;
+    const rawExistingSlot = row.confirmed_slot ? String(row.confirmed_slot) : null;
+    const nextConfirmedSlot: SpecificSlot | null =
+      updates.confirmedSlot !== undefined
+        ? updates.confirmedSlot
+        : nextConfirmedDate === null
+          ? null
+          : isSpecificSlot(rawExistingSlot)
+            ? rawExistingSlot
+            : null;
     const nextConfirmedTime =
       updates.confirmedTime !== undefined
         ? updates.confirmedTime
@@ -1550,6 +1752,7 @@ export class PostgresShalendarStore implements ShalendarStore {
     validatePlanDates({
       startMonth: nextStartMonth, endMonth: nextEndMonth, votingDeadline: nextDeadline,
       confirmedDate: nextConfirmedDate, confirmedEndDate: nextConfirmedEndDate,
+      confirmedSlot: nextConfirmedSlot,
       confirmedTime: nextConfirmedTime, confirmedTimezone: nextConfirmedTimezone,
     });
     const nextRetentionPolicy: RetentionPolicy = isDemo
@@ -1610,8 +1813,8 @@ export class PostgresShalendarStore implements ShalendarStore {
             confirmed_duration_minutes = $18, confirmed_timezone = $19,
             retention_policy = $20, retention_days = $21,
             last_activity_at = $22::timestamptz, expires_at = $23::timestamptz,
-            enabled_slots = $24::jsonb
-        WHERE id = $25
+            enabled_slots = $24::jsonb, confirmed_slot = $25
+        WHERE id = $26
         RETURNING *
       `,
       [
@@ -1639,6 +1842,7 @@ export class PostgresShalendarStore implements ShalendarStore {
         now.toISOString(),
         nextExpiresAt,
         JSON.stringify(nextEnabledSlots),
+        nextConfirmedSlot,
         String(row.id),
       ]
     );

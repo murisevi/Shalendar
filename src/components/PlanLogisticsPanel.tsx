@@ -7,11 +7,13 @@ import {
   ExternalLink,
   ListChecks,
   MapPin,
+  Pencil,
   Plus,
   Square,
   ThumbsUp,
   Trash2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import type {
   CarpoolRide,
@@ -47,7 +49,7 @@ interface PlanLogisticsPanelProps {
   onAddChecklistItem: (title: string, assignToMe: boolean) => Promise<void>;
   onUpdateChecklistItem: (
     itemId: string,
-    updates: { assignedTo?: string | null; completed?: boolean }
+    updates: { title?: string; assignedTo?: string | null; completed?: boolean }
   ) => Promise<void>;
   onDeleteChecklistItem: (itemId: string) => Promise<void>;
   onAddCarpool: (
@@ -55,6 +57,10 @@ interface PlanLogisticsPanelProps {
     seatsTotal: number,
     departureTime: string,
     notes: string
+  ) => Promise<void>;
+  onUpdateCarpool: (
+    rideId: string,
+    updates: { origin?: string; seatsTotal?: number; departureTime?: string; notes?: string }
   ) => Promise<void>;
   onToggleCarpoolSeat: (rideId: string) => Promise<void>;
   onDeleteCarpool: (rideId: string) => Promise<void>;
@@ -95,6 +101,7 @@ export function PlanLogisticsPanel({
   onUpdateChecklistItem,
   onDeleteChecklistItem,
   onAddCarpool,
+  onUpdateCarpool,
   onToggleCarpoolSeat,
   onDeleteCarpool,
   onRequireIdentity,
@@ -114,16 +121,23 @@ export function PlanLogisticsPanel({
   const [optUrl, setOptUrl] = useState('');
   const [optCost, setOptCost] = useState('');
 
-  // Checklist input
+  // Checklist input & inline edit
   const [taskTitle, setTaskTitle] = useState('');
   const [assignTaskToMe, setAssignTaskToMe] = useState(false);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editingTaskTitle, setEditingTaskTitle] = useState('');
 
-  // Carpool form
+  // Carpool form & inline edit
   const [showNewCar, setShowNewCar] = useState(false);
   const [carOrigin, setCarOrigin] = useState('');
   const [carSeats, setCarSeats] = useState(3);
   const [carTime, setCarTime] = useState('');
   const [carNotes, setCarNotes] = useState('');
+  const [editingCarId, setEditingCarId] = useState<string | null>(null);
+  const [editCarOrigin, setEditCarOrigin] = useState('');
+  const [editCarSeats, setEditCarSeats] = useState(3);
+  const [editCarTime, setEditCarTime] = useState('');
+  const [editCarNotes, setEditCarNotes] = useState('');
 
   const participantById = new Map(participants.map((p) => [p.id, p]));
   const categoryMeta = t.logistics.categories;
@@ -547,6 +561,7 @@ export function PlanLogisticsPanel({
             {checklist.map((item) => {
               const assignee = item.assignedTo ? participantById.get(item.assignedTo) : null;
               const isMine = me && item.assignedTo === me.id;
+              const isEditing = editingTaskId === item.id;
               return (
                 <div
                   key={item.id}
@@ -556,78 +571,142 @@ export function PlanLogisticsPanel({
                       : 'border-stone-200/90 dark:border-slate-800 bg-white dark:bg-slate-900'
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!me && !isAdmin) {
-                        onRequireIdentity();
-                        return;
-                      }
-                      void onUpdateChecklistItem(item.id, { completed: !item.completed });
-                    }}
-                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-                  >
-                    {item.completed ? (
-                      <CheckSquare className="h-4 w-4 text-emerald-600 shrink-0" />
-                    ) : (
-                      <Square className="h-4 w-4 text-stone-400 shrink-0" />
-                    )}
-                    <span className={`font-medium truncate ${item.completed ? 'line-through' : ''}`}>
-                      {item.title}
-                    </span>
-                  </button>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {assignee ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!me) {
-                            onRequireIdentity();
-                            return;
-                          }
-                          onUpdateChecklistItem(item.id, {
-                            assignedTo: isMine ? null : me.id,
-                          });
-                        }}
-                        title={isMine ? t.logistics.unassignTaskTitle : t.logistics.reassignTaskTitle}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 dark:border-teal-800 bg-teal-50/80 dark:bg-teal-950/50 pl-1 pr-2.5 py-0.5 text-[11px] font-semibold text-teal-900 dark:text-teal-200 cursor-pointer"
-                      >
-                        <Avatar participant={assignee} size="xs" />
-                        <span>{assignee.name}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!me) {
-                            onRequireIdentity();
-                            return;
-                          }
-                          onUpdateChecklistItem(item.id, { assignedTo: me.id });
-                        }}
-                        className="inline-flex items-center gap-1 rounded-full border border-dashed border-stone-300 dark:border-slate-700 hover:border-teal-500 hover:text-teal-700 dark:hover:text-teal-300 px-2.5 py-0.5 text-[11px] font-semibold text-stone-500 cursor-pointer"
-                      >
-                        <UserCheck className="h-3 w-3" />
-                        {t.logistics.claimTaskBtn}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!me && !isAdmin) {
-                          onRequireIdentity();
-                          return;
+                  {isEditing ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const nextTitle = editingTaskTitle.trim();
+                        if (!nextTitle) return;
+                        try {
+                          await onUpdateChecklistItem(item.id, { title: nextTitle });
+                          setEditingTaskId(null);
+                        } catch {
+                          // Parent displays error toast
                         }
-                        void onDeleteChecklistItem(item.id);
                       }}
-                      title={t.common.delete}
-                      className="p-1 text-stone-300 hover:text-rose-500 cursor-pointer"
+                      className="flex items-center gap-1.5 min-w-0 flex-1"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={editingTaskTitle}
+                        onChange={(e) => setEditingTaskTitle(e.target.value)}
+                        autoFocus
+                        className="min-w-0 flex-1 rounded-lg border border-teal-400 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!editingTaskTitle.trim()}
+                        title={t.common.save}
+                        aria-label={t.common.save}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white cursor-pointer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingTaskId(null)}
+                        title={t.common.cancel}
+                        aria-label={t.common.cancel}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-stone-200 dark:border-slate-700 text-stone-500 hover:text-stone-800 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!me && !isAdmin) {
+                            onRequireIdentity();
+                            return;
+                          }
+                          void onUpdateChecklistItem(item.id, { completed: !item.completed });
+                        }}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        {item.completed ? (
+                          <CheckSquare className="h-4 w-4 text-emerald-600 shrink-0" />
+                        ) : (
+                          <Square className="h-4 w-4 text-stone-400 shrink-0" />
+                        )}
+                        <span className={`font-medium truncate ${item.completed ? 'line-through' : ''}`}>
+                          {item.title}
+                        </span>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {assignee ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!me) {
+                                onRequireIdentity();
+                                return;
+                              }
+                              onUpdateChecklistItem(item.id, {
+                                assignedTo: isMine ? null : me.id,
+                              });
+                            }}
+                            title={isMine ? t.logistics.unassignTaskTitle : t.logistics.reassignTaskTitle}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 dark:border-teal-800 bg-teal-50/80 dark:bg-teal-950/50 pl-1 pr-2.5 py-0.5 text-[11px] font-semibold text-teal-900 dark:text-teal-200 cursor-pointer"
+                          >
+                            <Avatar participant={assignee} size="xs" />
+                            <span>{assignee.name}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!me) {
+                                onRequireIdentity();
+                                return;
+                              }
+                              onUpdateChecklistItem(item.id, { assignedTo: me.id });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full border border-dashed border-stone-300 dark:border-slate-700 hover:border-teal-500 hover:text-teal-700 dark:hover:text-teal-300 px-2.5 py-0.5 text-[11px] font-semibold text-stone-500 cursor-pointer"
+                          >
+                            <UserCheck className="h-3 w-3" />
+                            {t.logistics.claimTaskBtn}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!me && !isAdmin) {
+                              onRequireIdentity();
+                              return;
+                            }
+                            setEditingTaskId(item.id);
+                            setEditingTaskTitle(item.title);
+                          }}
+                          title={t.logistics.editTaskTitle}
+                          aria-label={t.logistics.editTaskTitle}
+                          className="p-1 text-stone-300 hover:text-teal-600 cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!me && !isAdmin) {
+                              onRequireIdentity();
+                              return;
+                            }
+                            void onDeleteChecklistItem(item.id);
+                          }}
+                          title={t.common.delete}
+                          aria-label={t.common.delete}
+                          className="p-1 text-stone-300 hover:text-rose-500 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               );
             })}
@@ -734,100 +813,198 @@ export function PlanLogisticsPanel({
               const seatsLeft = Math.max(0, ride.seatsTotal - passengers.length);
               const isDriver = me?.id === ride.driverId;
               const isPassenger = me ? ride.passengerIds.includes(me.id) : false;
+              const isEditingCar = editingCarId === ride.id;
 
               return (
                 <div
                   key={ride.id}
                   className="rounded-2xl border border-stone-200/80 dark:border-slate-800 bg-stone-50/50 dark:bg-slate-800/35 p-3.5 space-y-2.5 flex flex-col justify-between"
                 >
-                  <div className="space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {driver && <Avatar participant={driver} size="sm" />}
-                        <div className="min-w-0">
-                          <p className="text-xs font-extrabold text-stone-900 dark:text-white truncate">
-                            {t.logistics.carOf(driver?.name ?? t.common.friendFallback)}
-                          </p>
-                          <p className="text-[11px] text-stone-500 dark:text-slate-400 truncate">
-                            {ride.origin}
-                            {ride.departureTime ? ` · ${ride.departureTime}` : ''}
-                          </p>
+                  {isEditingCar ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (editCarOrigin.trim().length < 2) return;
+                        try {
+                          await onUpdateCarpool(ride.id, {
+                            origin: editCarOrigin.trim(),
+                            seatsTotal: editCarSeats,
+                            departureTime: editCarTime.trim(),
+                            notes: editCarNotes.trim(),
+                          });
+                          setEditingCarId(null);
+                        } catch {
+                          // Parent displays error toast
+                        }
+                      }}
+                      className="space-y-2"
+                    >
+                      <input
+                        type="text"
+                        required
+                        maxLength={100}
+                        value={editCarOrigin}
+                        onChange={(e) => setEditCarOrigin(e.target.value)}
+                        placeholder={t.logistics.carOriginPlaceholder}
+                        className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-sky-500"
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <label className="text-[11px] font-semibold text-stone-600 dark:text-slate-300 shrink-0">
+                            {t.logistics.seatsLabel}
+                          </label>
+                          <input
+                            type="number"
+                            min={Math.max(1, passengers.length)}
+                            max={9}
+                            value={editCarSeats}
+                            onChange={(e) => setEditCarSeats(Number(e.target.value))}
+                            className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+                          />
                         </div>
+                        <input
+                          type="text"
+                          maxLength={24}
+                          value={editCarTime}
+                          onChange={(e) => setEditCarTime(e.target.value)}
+                          placeholder={t.logistics.carTimePlaceholder}
+                          className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+                        />
                       </div>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold tabular-nums ${
-                          seatsLeft > 0
-                            ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200'
-                            : 'bg-stone-200 dark:bg-slate-700 text-stone-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {seatsLeft > 0 ? t.logistics.seatsLeft(seatsLeft) : t.logistics.carFull}
-                      </span>
-                    </div>
-
-                    {ride.notes && (
-                      <p className="text-[11px] text-stone-600 dark:text-slate-300">{ride.notes}</p>
-                    )}
-
-                    {passengers.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1 pt-1">
-                        {passengers.map((p) => (
+                      <input
+                        type="text"
+                        maxLength={180}
+                        value={editCarNotes}
+                        onChange={(e) => setEditCarNotes(e.target.value)}
+                        placeholder={t.logistics.carNotesPlaceholder}
+                        className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs outline-none focus:border-sky-500"
+                      />
+                      <div className="flex justify-end gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingCarId(null)}
+                          className="rounded-xl px-2.5 py-1 text-xs font-semibold text-stone-500 hover:text-stone-800 cursor-pointer"
+                        >
+                          {t.common.cancel}
+                        </button>
+                        <button
+                          type="submit"
+                          className="rounded-xl bg-sky-600 hover:bg-sky-700 px-3 py-1 text-xs font-bold text-white cursor-pointer"
+                        >
+                          {t.common.save}
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {driver && <Avatar participant={driver} size="sm" />}
+                            <div className="min-w-0">
+                              <p className="text-xs font-extrabold text-stone-900 dark:text-white truncate">
+                                {t.logistics.carOf(driver?.name ?? t.common.friendFallback)}
+                              </p>
+                              <p className="text-[11px] text-stone-500 dark:text-slate-400 truncate">
+                                {ride.origin}
+                                {ride.departureTime ? ` · ${ride.departureTime}` : ''}
+                              </p>
+                            </div>
+                          </div>
                           <span
-                            key={p.id}
-                            className="inline-flex items-center gap-1 rounded-full bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 pl-0.5 pr-2 py-0.5 text-[10px] font-semibold"
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                              seatsLeft > 0
+                                ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200'
+                                : 'bg-stone-200 dark:bg-slate-700 text-stone-600 dark:text-slate-300'
+                            }`}
                           >
-                            <Avatar participant={p} size="xs" />
-                            {p.name}
+                            {seatsLeft > 0 ? t.logistics.seatsLeft(seatsLeft) : t.logistics.carFull}
                           </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                        </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-stone-200/60 dark:border-slate-800">
-                    {!isDriver ? (
-                      <button
-                        type="button"
-                        disabled={!isPassenger && seatsLeft === 0}
-                        onClick={() => {
-                          if (!me) {
-                            onRequireIdentity();
-                            return;
-                          }
-                          onToggleCarpoolSeat(ride.id);
-                        }}
-                        className={`flex-1 inline-flex items-center justify-center gap-1 rounded-xl py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-40 ${
-                          isPassenger
-                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                            : 'bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 hover:border-sky-500 text-stone-700 dark:text-slate-200'
-                        }`}
-                      >
-                        {isPassenger ? (
-                          <>
-                            <Check className="h-3.5 w-3.5" />
-                            {t.logistics.releaseSeatBtn}
-                          </>
-                        ) : (
-                          t.logistics.reserveSeatBtn
+                        {ride.notes && (
+                          <p className="text-[11px] text-stone-600 dark:text-slate-300">{ride.notes}</p>
                         )}
-                      </button>
-                    ) : (
-                      <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
-                        {t.logistics.youAreDriver}
-                      </span>
-                    )}
 
-                    {(isDriver || isAdmin) && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteCarpool(ride.id)}
-                        title={t.logistics.deleteCarTitle}
-                        className="p-1.5 text-stone-400 hover:text-rose-500 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
+                        {passengers.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 pt-1">
+                            {passengers.map((p) => (
+                              <span
+                                key={p.id}
+                                className="inline-flex items-center gap-1 rounded-full bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 pl-0.5 pr-2 py-0.5 text-[10px] font-semibold"
+                              >
+                                <Avatar participant={p} size="xs" />
+                                {p.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-stone-200/60 dark:border-slate-800">
+                        {!isDriver ? (
+                          <button
+                            type="button"
+                            disabled={!isPassenger && seatsLeft === 0}
+                            onClick={() => {
+                              if (!me) {
+                                onRequireIdentity();
+                                return;
+                              }
+                              onToggleCarpoolSeat(ride.id);
+                            }}
+                            className={`flex-1 inline-flex items-center justify-center gap-1 rounded-xl py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-40 ${
+                              isPassenger
+                                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                : 'bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 hover:border-sky-500 text-stone-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {isPassenger ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" />
+                                {t.logistics.releaseSeatBtn}
+                              </>
+                            ) : (
+                              t.logistics.reserveSeatBtn
+                            )}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                            {t.logistics.youAreDriver}
+                          </span>
+                        )}
+
+                        {(isDriver || isAdmin) && (
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCarId(ride.id);
+                                setEditCarOrigin(ride.origin);
+                                setEditCarSeats(ride.seatsTotal);
+                                setEditCarTime(ride.departureTime);
+                                setEditCarNotes(ride.notes);
+                              }}
+                              title={t.logistics.editCarTitle}
+                              aria-label={t.logistics.editCarTitle}
+                              className="p-1.5 text-stone-400 hover:text-sky-600 cursor-pointer"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteCarpool(ride.id)}
+                              title={t.logistics.deleteCarTitle}
+                              aria-label={t.logistics.deleteCarTitle}
+                              className="p-1.5 text-stone-400 hover:text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               );
             })}

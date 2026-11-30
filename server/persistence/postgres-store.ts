@@ -42,8 +42,10 @@ import {
 import type {
   CreatePlanInput,
   PlanAuthRow,
+  PlanResourceCounts,
   ShalendarStore,
   StoreHealthStatus,
+  UpdateCarpoolRideInput,
   UpdatePlanSettingsInput,
 } from '../store.js';
 import type { PersistenceConfig } from './config.js';
@@ -850,15 +852,41 @@ export class PostgresShalendarStore implements ShalendarStore {
   }
 
   async deleteParticipant(planId: string, participantId: string): Promise<boolean> {
-    const res = await this.pool.query(
-      'DELETE FROM participants WHERE id = $1 AND plan_id = $2',
-      [participantId, planId]
-    );
-    if ((res.rowCount ?? 0) > 0) {
-      await this.touchPlanActivity(planId);
+    return withTransaction(this.pool, async (client) => {
+      const res = await client.query(
+        'DELETE FROM participants WHERE id = $1 AND plan_id = $2',
+        [participantId, planId]
+      );
+      if ((res.rowCount ?? 0) === 0) return false;
+
+      const planRes = await client.query(
+        'SELECT required_participant_ids FROM plans WHERE id = $1 FOR UPDATE',
+        [planId]
+      );
+      const rawReq = planRes.rows[0]?.required_participant_ids;
+      const reqList: string[] = Array.isArray(rawReq)
+        ? rawReq.map(String)
+        : typeof rawReq === 'string'
+          ? (() => {
+              try {
+                const parsed = JSON.parse(rawReq);
+                return Array.isArray(parsed) ? parsed.map(String) : [];
+              } catch {
+                return [];
+              }
+            })()
+          : [];
+      if (reqList.includes(participantId)) {
+        const pruned = reqList.filter((id) => id !== participantId);
+        await client.query(
+          'UPDATE plans SET required_participant_ids = $1::jsonb WHERE id = $2',
+          [JSON.stringify(pruned), planId]
+        );
+      }
+
+      await this.touchPlanActivity(planId, client);
       return true;
-    }
-    return false;
+    });
   }
 
   async deletePlan(slug: string): Promise<boolean> {
@@ -1040,6 +1068,16 @@ export class PostgresShalendarStore implements ShalendarStore {
     await this.touchPlanActivity(planId);
 
     return { id, participantId, date, body: body.trim(), createdAt };
+  }
+
+  async deleteComment(planId: string, commentId: string): Promise<boolean> {
+    const res = await this.pool.query(
+      'DELETE FROM comments WHERE id = $1 AND plan_id = $2',
+      [commentId, planId]
+    );
+    const deleted = (res.rowCount ?? 0) > 0;
+    if (deleted) await this.touchPlanActivity(planId);
+    return deleted;
   }
 
   async setRsvp(
@@ -1348,6 +1386,84 @@ export class PostgresShalendarStore implements ShalendarStore {
       planId,
     ]);
     await this.touchPlanActivity(planId);
+  }
+
+  async updateCarpoolRide(
+    planId: string,
+    rideId: string,
+    updates: UpdateCarpoolRideInput
+  ): Promise<void> {
+    return withTransaction(this.pool, async (client) => {
+      const rideRes = await client.query(
+        'SELECT origin, seats_total, departure_time, notes FROM carpool_rides WHERE id = $1 AND plan_id = $2 FOR UPDATE',
+        [rideId, planId]
+      );
+      const existing = rideRes.rows[0];
+      if (!existing) throw new Error('Coche no encontrado');
+
+      const nextOrigin =
+        updates.origin !== undefined ? updates.origin.trim() : String(existing.origin);
+      if (nextOrigin.length < 2) throw new ValidationError('Indica desde dónde sales');
+
+      const nextSeats =
+        updates.seatsTotal !== undefined
+          ? Math.max(1, Math.min(9, Math.trunc(updates.seatsTotal)))
+          : Number(existing.seats_total ?? 1);
+
+      const countRes = await client.query(
+        'SELECT COUNT(*) AS c FROM carpool_passengers WHERE ride_id = $1',
+        [rideId]
+      );
+      const passengerCount = Number(countRes.rows[0]?.c ?? 0);
+      if (nextSeats < passengerCount) {
+        throw new ValidationError(
+          'No puedes reducir las plazas por debajo de los pasajeros ya apuntados'
+        );
+      }
+
+      const nextDeparture =
+        updates.departureTime !== undefined
+          ? updates.departureTime.trim()
+          : String(existing.departure_time ?? '');
+      const nextNotes =
+        updates.notes !== undefined ? updates.notes.trim() : String(existing.notes ?? '');
+
+      await client.query(
+        'UPDATE carpool_rides SET origin = $1, seats_total = $2, departure_time = $3, notes = $4 WHERE id = $5 AND plan_id = $6',
+        [nextOrigin, nextSeats, nextDeparture, nextNotes, rideId, planId]
+      );
+      await this.touchPlanActivity(planId, client);
+    });
+  }
+
+  async getPlanResourceCounts(planId: string): Promise<PlanResourceCounts> {
+    const res = await this.pool.query(
+      `
+        SELECT
+          (SELECT COUNT(*) FROM participants WHERE plan_id = $1) AS participants,
+          (SELECT COUNT(*) FROM comments WHERE plan_id = $1) AS comments,
+          (SELECT COUNT(*) FROM sub_polls WHERE plan_id = $1) AS sub_polls,
+          (SELECT COUNT(*) FROM checklist_items WHERE plan_id = $1) AS checklist_items,
+          (SELECT COUNT(*) FROM carpool_rides WHERE plan_id = $1) AS carpools
+      `,
+      [planId]
+    );
+    const row = res.rows[0] ?? {};
+    return {
+      participants: Number(row.participants ?? 0),
+      comments: Number(row.comments ?? 0),
+      subPolls: Number(row.sub_polls ?? 0),
+      checklistItems: Number(row.checklist_items ?? 0),
+      carpools: Number(row.carpools ?? 0),
+    };
+  }
+
+  async countSubPollOptions(planId: string, pollId: string): Promise<number> {
+    const res = await this.pool.query(
+      'SELECT COUNT(*) AS c FROM sub_poll_options WHERE plan_id = $1 AND poll_id = $2',
+      [planId, pollId]
+    );
+    return Number(res.rows[0]?.c ?? 0);
   }
 
   async updatePlanSettings(slug: string, updates: UpdatePlanSettingsInput): Promise<Plan | null> {

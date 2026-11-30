@@ -102,6 +102,29 @@ const EXACT_EN_ERRORS: Record<string, string> = {
     'Only the organizer can select the winning option',
   'Solo el conductor o el organizador puede borrar este coche':
     'Only the driver or organizer can remove this ride',
+  'Solo el conductor o el organizador puede editar este coche':
+    'Only the driver or organizer can edit this ride',
+  'Solo el autor o el organizador puede borrar este comentario':
+    'Only the author or organizer can delete this comment',
+  'Comentario no encontrado': 'Comment not found',
+  'No puedes reducir las plazas por debajo de los pasajeros ya apuntados':
+    'Cannot reduce seats below the number of passengers already booked',
+  'Demasiadas peticiones en poco tiempo. Espera unos segundos.':
+    'Too many requests in a short time. Please wait a few seconds.',
+  'Demasiadas conexiones en tiempo real activas. Cierra otras pestañas e inténtalo de nuevo.':
+    'Too many active real-time connections. Close other tabs and try again.',
+  'Esta quedada ha alcanzado el límite máximo de participantes.':
+    'This plan has reached the maximum number of participants.',
+  'Esta quedada ha alcanzado el límite máximo de comentarios.':
+    'This plan has reached the maximum number of comments.',
+  'Esta quedada ha alcanzado el límite máximo de encuestas.':
+    'This plan has reached the maximum number of polls.',
+  'Esta encuesta ha alcanzado el límite máximo de opciones.':
+    'This poll has reached the maximum number of options.',
+  'Esta quedada ha alcanzado el límite máximo de tareas en la lista.':
+    'This plan has reached the maximum number of checklist items.',
+  'Esta quedada ha alcanzado el límite máximo de coches.':
+    'This plan has reached the maximum number of rides.',
   'El PIN debe tener al menos 4 caracteres':
     'PIN must be at least 4 characters',
   'El mes final es anterior al inicial':

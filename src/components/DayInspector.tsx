@@ -10,6 +10,7 @@ import {
   Sparkles,
   Star,
   StickyNote,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -53,6 +54,8 @@ interface DayInspectorProps {
   onSaveMyNote: (date: string, note: string) => void;
   onToggleVote: (date: string) => void;
   onAddComment: (date: string, body: string) => void;
+  onDeleteComment?: (commentId: string) => void;
+  isAdmin?: boolean;
   onRequireIdentity: () => void;
   /** `sheet` renders without card chrome and with larger touch targets (mobile bottom sheet). */
   variant?: 'card' | 'sheet';
@@ -79,6 +82,8 @@ export function DayInspector({
   onSaveMyNote,
   onToggleVote,
   onAddComment,
+  onDeleteComment,
+  isAdmin = false,
   onRequireIdentity,
   variant = 'card',
 }: DayInspectorProps) {
@@ -504,15 +509,47 @@ export function DayInspector({
           <div className="space-y-1.5">
             {dayComments.map((c) => {
               const author = participantById.get(c.participantId);
+              const canDelete = Boolean(onDeleteComment && (isAdmin || me?.id === c.participantId));
+              const timeLabel = c.createdAt
+                ? new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'es-ES', {
+                    day: 'numeric',
+                    month: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }).format(new Date(c.createdAt))
+                : '';
               return (
                 <div
                   key={c.id}
-                  className="rounded-xl bg-stone-50 dark:bg-slate-800/60 px-3 py-2 text-xs space-y-0.5"
+                  className="flex items-start justify-between gap-2 rounded-xl bg-stone-50 dark:bg-slate-800/60 px-3 py-2 text-xs"
                 >
-                  <span className="font-bold text-stone-800 dark:text-slate-100">
-                    {author?.name ?? t.common.someoneFallback}:
-                  </span>{' '}
-                  <span className="text-stone-600 dark:text-slate-300">{c.body}</span>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-baseline gap-1.5">
+                      <span className="font-bold text-stone-800 dark:text-slate-100">
+                        {author?.name ?? t.common.someoneFallback}
+                      </span>
+                      {timeLabel && (
+                        <time
+                          dateTime={c.createdAt}
+                          className="text-[10px] text-stone-400 dark:text-slate-500"
+                        >
+                          {timeLabel}
+                        </time>
+                      )}
+                    </div>
+                    <p className="text-stone-600 dark:text-slate-300 break-words">{c.body}</p>
+                  </div>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteComment?.(c.id)}
+                      title={t.inspector.deleteCommentTitle}
+                      aria-label={t.inspector.deleteCommentTitle}
+                      className="shrink-0 p-1 text-stone-400 hover:text-rose-500 transition cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               );
             })}

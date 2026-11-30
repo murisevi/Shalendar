@@ -96,3 +96,43 @@ export class InMemoryRateLimiter {
     }
   }
 }
+
+/**
+ * Single-use, short-lived SSE connection ticket store.
+ * Avoids passing permanent participant tokens in EventSource query strings
+ * (which would otherwise leak into proxy/CDN access logs and browser history).
+ */
+export class StreamTicketStore {
+  private tickets = new Map<string, { slug: string; participantId: string; expiresAt: number }>();
+
+  constructor(private readonly ttlMs = 30_000) {}
+
+  issue(slug: string, participantId: string, now = Date.now()): { ticket: string; expiresAt: number } {
+    this.prune(now);
+    const ticket = crypto.randomBytes(24).toString('base64url');
+    const expiresAt = now + this.ttlMs;
+    this.tickets.set(ticket, { slug, participantId, expiresAt });
+    return { ticket, expiresAt };
+  }
+
+  consume(slug: string, ticket: string | null | undefined, now = Date.now()): string | null {
+    if (!ticket) return null;
+    const entry = this.tickets.get(ticket);
+    if (!entry) return null;
+    // Always delete on first lookup (single-use)
+    this.tickets.delete(ticket);
+    if (entry.expiresAt <= now || entry.slug !== slug) {
+      return null;
+    }
+    return entry.participantId;
+  }
+
+  private prune(now: number): void {
+    if (this.tickets.size < 500) return;
+    for (const [key, entry] of this.tickets) {
+      if (entry.expiresAt <= now) {
+        this.tickets.delete(key);
+      }
+    }
+  }
+}

@@ -74,7 +74,7 @@ interface InteractiveCalendarProps {
   /** Mobile layout: no brush toolbar, tap opens the day, painting only while `paintMode` is on. */
   mobile?: boolean;
   paintMode?: boolean;
-  mobileBrush?: AvailabilityStatus;
+  mobileBrush?: AvailabilityStatus | 'clear';
   onOpenDay?: (date: string) => void;
 }
 

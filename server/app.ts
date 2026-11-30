@@ -10,7 +10,8 @@ import { PlanEventHub } from './events.js';
 import type { ShalendarStore } from './store.js';
 import { asShalendarStore } from './persistence/sqlite-store.js';
 import { PlanExpiredError } from './persistence/repository.js';
-import { InMemoryRateLimiter } from './persistence/security.js';
+import { InMemoryRateLimiter, StreamTicketStore } from './persistence/security.js';
+import { buildOgSvg, renderOgPng, type OgCardParams } from './og-image.js';
 import type { PlanSnapshot } from '../shared/types.js';
 import {
   computeDaySummaries,
@@ -215,6 +216,13 @@ const addCarpoolSchema = z.object({
   notes: z.string().trim().max(180).optional(),
 });
 
+const updateCarpoolSchema = z.object({
+  origin: z.string().trim().min(2, 'Indica desde dónde sales').max(100).optional(),
+  seatsTotal: z.number().int().min(1).max(9).optional(),
+  departureTime: z.string().trim().max(24).optional(),
+  notes: z.string().trim().max(180).optional(),
+});
+
 const toggleCarpoolSeatSchema = z.object({
   participantId: z.string().min(1),
 });
@@ -223,6 +231,19 @@ export interface CreateAppOptions {
   purgeCronSecret?: string | null;
   maxPlansPerHourPerIp?: number;
   maxPinClaimsPerWindow?: number;
+  maxWritesPerMinutePerIp?: number;
+  maxLookupsPerMinutePerIp?: number;
+  maxParticipantsPerPlan?: number;
+  maxCommentsPerPlan?: number;
+  maxSubPollsPerPlan?: number;
+  maxSubPollOptionsPerPoll?: number;
+  maxChecklistItemsPerPlan?: number;
+  maxCarpoolsPerPlan?: number;
+  maxSsePerIp?: number;
+  maxSsePerPlan?: number;
+  streamTicketTtlMs?: number;
+  trustProxy?: boolean;
+  trustProxyHops?: number;
   persistentStorage?: boolean;
 }
 
@@ -284,48 +305,89 @@ function escapeHtmlAttr(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function buildOgSvg(params: {
-  emoji: string;
-  title: string;
-  location: string;
-  subtitle: string;
-  badge: string;
-  footer: string;
-}): string {
-  const esc = escapeHtmlAttr;
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0f766e"/>
-      <stop offset="55%" stop-color="#0d9488"/>
-      <stop offset="100%" stop-color="#059669"/>
-    </linearGradient>
-  </defs>
-  <rect width="1200" height="630" fill="url(#bg)"/>
-  <circle cx="1060" cy="110" r="240" fill="#ffffff" fill-opacity="0.08"/>
-  <circle cx="150" cy="540" r="190" fill="#ffffff" fill-opacity="0.06"/>
-  <rect x="64" y="64" width="1072" height="502" rx="36" fill="#ffffff" fill-opacity="0.96"/>
-  <rect x="112" y="114" width="96" height="96" rx="26" fill="#f0fdfa" stroke="#99f6e4" stroke-width="2"/>
-  <text x="160" y="178" font-size="52" text-anchor="middle" font-family="system-ui, sans-serif">${esc(params.emoji)}</text>
-  <rect x="236" y="122" width="320" height="36" rx="18" fill="#ccfbf1"/>
-  <text x="256" y="146" font-size="18" font-weight="700" fill="#0f766e" font-family="system-ui, sans-serif">${esc(params.badge)}</text>
-  <text x="112" y="292" font-size="52" font-weight="800" fill="#18181b" font-family="system-ui, -apple-system, sans-serif">${esc(params.title.slice(0, 38))}</text>
-  ${
-    params.location
-      ? `<text x="112" y="352" font-size="28" font-weight="500" fill="#57534e" font-family="system-ui, sans-serif">📍 ${esc(params.location.slice(0, 56))}</text>`
-      : ''
+function buildPlanOgParams(snapshot: PlanSnapshot, lang: 'es' | 'en'): OgCardParams {
+  const isEn = lang === 'en';
+  const { plan, participants } = snapshot;
+  const summaries = computeDaySummaries({
+    participants: snapshot.participants,
+    availabilities: snapshot.availabilities,
+    votes: snapshot.votes,
+    pollOptions: snapshot.pollOptions,
+    granularity: plan.granularity,
+    enabledSlots: plan.enabledSlots,
+  });
+  const top = rankBestDates(summaries, 1, 'smart')[0];
+
+  let subtitle = isEn
+    ? `${participants.length} ${participants.length === 1 ? 'person joined' : 'people joined'} · Mark your days`
+    : `${participants.length} ${participants.length === 1 ? 'persona apuntada' : 'personas apuntadas'} · Marca tus días`;
+  let badge = isEn ? 'SHALENDAR · LIVE' : 'SHALENDAR · EN DIRECTO';
+  if (plan.confirmedDate) {
+    badge = isEn ? 'DATE CONFIRMED!' : '¡FECHA CONFIRMADA!';
+    const dateStr = plan.confirmedEndDate
+      ? formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang)
+      : formatDateLong(plan.confirmedDate, lang);
+    subtitle = `${dateStr}${plan.confirmedTime ? ` · ${plan.confirmedTime}` : ''}`;
+  } else if (top) {
+    const slotPart = top.bestSlot ? ` · ${getSlotMeta(top.bestSlot, lang).label}` : '';
+    subtitle = isEn
+      ? `Best day: ${formatDateLong(top.date, lang)}${slotPart} (${top.yes.length}/${participants.length} available)`
+      : `Mejor día: ${formatDateLong(top.date, lang)}${slotPart} (${top.yes.length}/${participants.length} pueden)`;
   }
-  <rect x="112" y="400" width="976" height="92" rx="22" fill="#f5f5f4"/>
-  <text x="144" y="456" font-size="28" font-weight="700" fill="#0f766e" font-family="system-ui, sans-serif">${esc(params.subtitle.slice(0, 62))}</text>
-  <text x="1088" y="540" font-size="22" font-weight="700" fill="#a8a29e" text-anchor="end" font-family="system-ui, sans-serif">${esc(params.footer)}</text>
-</svg>`;
+
+  return {
+    emoji: plan.emoji,
+    title: plan.title,
+    location: plan.location,
+    subtitle,
+    badge,
+    footer: isEn ? 'Shalendar · Collaborative calendar' : 'Shalendar · Calendario colaborativo',
+    confirmed: Boolean(plan.confirmedDate),
+  };
 }
 
-function getClientIp(req: { header: (k: string) => string | undefined }): string {
-  const xff = req.header('x-forwarded-for');
-  if (xff) return xff.split(',')[0].trim();
-  return req.header('x-real-ip') ?? 'local';
+const APP_HTML_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob:",
+  "connect-src 'self'",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+].join('; ');
+
+function getClientIp(
+  c: {
+    req: { header: (k: string) => string | undefined };
+    env?: unknown;
+  },
+  proxyConfig: { trustProxy: boolean; trustProxyHops: number }
+): string {
+  if (proxyConfig.trustProxy) {
+    const xff = c.req.header('x-forwarded-for');
+    if (xff) {
+      const parts = xff
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length > 0) {
+        // Select the rightmost trusted proxy hop so client-spoofed X-Forwarded-For prefixes are ignored.
+        const idx = Math.max(0, parts.length - Math.max(1, proxyConfig.trustProxyHops));
+        return parts[idx];
+      }
+    }
+    const realIp = c.req.header('x-real-ip')?.trim();
+    if (realIp) return realIp;
+  }
+  const incoming = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)
+    ?.incoming;
+  const socketIp = incoming?.socket?.remoteAddress?.trim();
+  return socketIp || 'local';
 }
 
 export function createApp(
@@ -336,6 +398,20 @@ export function createApp(
 ) {
   const store = asShalendarStore(dbOrStore);
   const app = new Hono();
+  const proxyConfig = {
+    trustProxy: options.trustProxy ?? process.env.TRUST_PROXY !== 'false',
+    trustProxyHops: Math.max(1, options.trustProxyHops ?? (Number(process.env.TRUST_PROXY_HOPS) || 1)),
+  };
+  const quotas = {
+    maxParticipantsPerPlan: options.maxParticipantsPerPlan ?? 100,
+    maxCommentsPerPlan: options.maxCommentsPerPlan ?? 250,
+    maxSubPollsPerPlan: options.maxSubPollsPerPlan ?? 25,
+    maxSubPollOptionsPerPoll: options.maxSubPollOptionsPerPoll ?? 40,
+    maxChecklistItemsPerPlan: options.maxChecklistItemsPerPlan ?? 100,
+    maxCarpoolsPerPlan: options.maxCarpoolsPerPlan ?? 40,
+    maxSsePerIp: options.maxSsePerIp ?? 20,
+    maxSsePerPlan: options.maxSsePerPlan ?? 120,
+  };
   const planCreationLimiter = new InMemoryRateLimiter(
     options.maxPlansPerHourPerIp ?? 30,
     60 * 60 * 1000
@@ -344,6 +420,25 @@ export function createApp(
     options.maxPinClaimsPerWindow ?? 30,
     15 * 60 * 1000
   );
+  const writeLimiter = new InMemoryRateLimiter(
+    options.maxWritesPerMinutePerIp ?? 180,
+    60 * 1000
+  );
+  const lookupLimiter = new InMemoryRateLimiter(
+    options.maxLookupsPerMinutePerIp ?? 60,
+    60 * 1000
+  );
+  const streamTickets = new StreamTicketStore(options.streamTicketTtlMs ?? 30_000);
+
+  // Baseline HTTP security headers across all routes (protects unlisted capability URLs from Referer leakage)
+  app.use('*', async (c, next) => {
+    await next();
+    c.header('Referrer-Policy', 'no-referrer');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    c.header('Cross-Origin-Opener-Policy', 'same-origin');
+  });
 
   // Global error mapping (including 410 Gone for expired ephemeral plans)
   app.onError((err, c) => {
@@ -354,6 +449,31 @@ export function createApp(
     if (err instanceof ValidationError) return c.json({ error: localizeServerError(err.message, lang) }, 400);
     console.error('[shalendar:api]', err);
     return c.json({ error: localizeServerError('Error interno del servidor', lang) }, 500);
+  });
+
+  // Rate limit mutating API calls on existing plans per client IP
+  app.use('/api/plans/:slug/*', async (c, next) => {
+    const method = c.req.method;
+    if (
+      (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
+      !c.req.path.endsWith('/participants/claim')
+    ) {
+      const limit = writeLimiter.check(getClientIp(c, proxyConfig));
+      if (!limit.allowed) {
+        c.header('Retry-After', String(limit.retryAfterSeconds));
+        const lang = resolveRequestLanguage(c.req);
+        return c.json(
+          {
+            error: localizeServerError(
+              'Demasiadas peticiones en poco tiempo. Espera unos segundos.',
+              lang
+            ),
+          },
+          429
+        );
+      }
+    }
+    await next();
   });
 
   // Prevent search engines from indexing private plan URLs or API responses,
@@ -386,10 +506,10 @@ export function createApp(
   });
 
   const getViewerId = async (
-    c: { req: { header: (k: string) => string | undefined; query: (k: string) => string | undefined } },
+    c: { req: { header: (k: string) => string | undefined } },
     planId: string
   ): Promise<string | null> => {
-    const token = c.req.header('x-participant-token') ?? c.req.query('participantToken');
+    const token = c.req.header('x-participant-token');
     if (token) {
       const p = await store.getParticipantByToken(planId, token);
       if (p) return p.id;
@@ -462,6 +582,14 @@ export function createApp(
 
   // Safe batch lookup for the user's own locally remembered slugs
   app.post('/api/plans/lookup', async (c) => {
+    const limit = lookupLimiter.check(getClientIp(c, proxyConfig));
+    if (!limit.allowed) {
+      c.header('Retry-After', String(limit.retryAfterSeconds));
+      return c.json(
+        { error: 'Demasiadas peticiones en poco tiempo. Espera unos segundos.' },
+        429
+      );
+    }
     const body = await c.req.json().catch(() => null);
     const parsed = lookupPlansSchema.safeParse(body);
     if (!parsed.success) {
@@ -471,7 +599,7 @@ export function createApp(
   });
 
   app.post('/api/plans', async (c) => {
-    const limit = planCreationLimiter.check(getClientIp(c.req));
+    const limit = planCreationLimiter.check(getClientIp(c, proxyConfig));
     if (!limit.allowed) {
       c.header('Retry-After', String(limit.retryAfterSeconds));
       return c.json(
@@ -556,54 +684,55 @@ export function createApp(
     return c.json({ participant, isAdmin });
   });
 
-  // Dynamic Open Graph SVG card for rich WhatsApp/Telegram previews
+  // Dynamic Open Graph PNG card for WhatsApp/Telegram/iMessage/X rich link previews
+  app.get('/api/plans/:slug/og.png', async (c) => {
+    const slug = c.req.param('slug');
+    const snapshot = await store.getPlanSnapshotBySlug(slug);
+    if (!snapshot) return c.text('Not found', 404);
+
+    const lang = resolveRequestLanguage(c.req);
+    const params = buildPlanOgParams(snapshot, lang);
+    const png = await renderOgPng(params);
+
+    return c.body(new Uint8Array(png), 200, {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'public, max-age=60',
+    });
+  });
+
+  // Dynamic Open Graph SVG card (kept for backward compatibility and vector inspection)
   app.get('/api/plans/:slug/og.svg', async (c) => {
     const slug = c.req.param('slug');
     const snapshot = await store.getPlanSnapshotBySlug(slug);
     if (!snapshot) return c.text('Not found', 404);
 
     const lang = resolveRequestLanguage(c.req);
-    const isEn = lang === 'en';
-    const { plan, participants } = snapshot;
-    const summaries = computeDaySummaries({
-      participants: snapshot.participants,
-      availabilities: snapshot.availabilities,
-      votes: snapshot.votes,
-      pollOptions: snapshot.pollOptions,
-      granularity: plan.granularity,
-      enabledSlots: plan.enabledSlots,
-    });
-    const top = rankBestDates(summaries, 1, 'smart')[0];
-
-    let subtitle = isEn
-      ? `${participants.length} ${participants.length === 1 ? 'person joined' : 'people joined'} · Mark your days`
-      : `${participants.length} ${participants.length === 1 ? 'persona apuntada' : 'personas apuntadas'} · Marca tus días`;
-    let badge = isEn ? 'SHALENDAR · LIVE' : 'SHALENDAR · EN DIRECTO';
-    if (plan.confirmedDate) {
-      badge = isEn ? 'DATE CONFIRMED!' : '¡FECHA CONFIRMADA!';
-      const dateStr = plan.confirmedEndDate
-        ? formatDateRange(plan.confirmedDate, plan.confirmedEndDate, lang)
-        : formatDateLong(plan.confirmedDate, lang);
-      subtitle = `${dateStr}${plan.confirmedTime ? ` · ${plan.confirmedTime}` : ''}`;
-    } else if (top) {
-      const slotPart = top.bestSlot ? ` · ${getSlotMeta(top.bestSlot, lang).label}` : '';
-      subtitle = isEn
-        ? `Best day: ${formatDateLong(top.date, lang)}${slotPart} (${top.yes.length}/${participants.length} available)`
-        : `Mejor día: ${formatDateLong(top.date, lang)}${slotPart} (${top.yes.length}/${participants.length} pueden)`;
-    }
-
-    const svg = buildOgSvg({
-      emoji: plan.emoji,
-      title: plan.title,
-      location: plan.location,
-      subtitle,
-      badge,
-      footer: isEn ? 'Shalendar · Collaborative calendar' : 'Shalendar · Calendario colaborativo',
-    });
+    const svg = buildOgSvg(buildPlanOgParams(snapshot, lang));
 
     return c.body(svg, 200, {
       'Content-Type': 'image/svg+xml; charset=utf-8',
       'Cache-Control': 'public, max-age=60',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    });
+  });
+
+  // Issue a short-lived, single-use ticket for authenticated EventSource SSE connections
+  // so permanent participant tokens never appear in URL query strings or proxy logs.
+  app.post('/api/plans/:slug/stream-ticket', async (c) => {
+    const slug = c.req.param('slug');
+    const planRow = await store.getPlanAuthRowBySlug(slug);
+    if (!planRow) return c.json({ error: 'No encontramos esa quedada' }, 404);
+
+    const viewerId = await getViewerId(c, planRow.id);
+    if (!viewerId) {
+      return c.json({ error: 'Sesión de participante no válida' }, 401);
+    }
+
+    const issued = streamTickets.issue(slug, viewerId);
+    c.header('Cache-Control', 'no-store');
+    return c.json({
+      ticket: issued.ticket,
+      expiresAt: new Date(issued.expiresAt).toISOString(),
     });
   });
 
@@ -613,7 +742,29 @@ export function createApp(
     if (!planRow) {
       return c.json({ error: 'No encontramos esa quedada' }, 404);
     }
-    const viewerId = await getViewerId(c, planRow.id);
+
+    const clientIp = getClientIp(c, proxyConfig);
+    if (
+      hub.countByIp(clientIp) >= quotas.maxSsePerIp ||
+      hub.listenerCount(slug) >= quotas.maxSsePerPlan
+    ) {
+      return c.json(
+        {
+          error:
+            'Demasiadas conexiones en tiempo real activas. Cierra otras pestañas e inténtalo de nuevo.',
+        },
+        429
+      );
+    }
+
+    // Authenticate SSE via header or single-use ticket (never via permanent token in query string)
+    let viewerId = await getViewerId(c, planRow.id);
+    if (!viewerId) {
+      const ticket = c.req.query('ticket');
+      if (ticket) {
+        viewerId = streamTickets.consume(slug, ticket);
+      }
+    }
     const sendInitial = c.req.query('skipInitial') !== '1';
 
     // Disable reverse-proxy response buffering so SSE chunks flush immediately on PaaS edges
@@ -632,6 +783,7 @@ export function createApp(
 
       unsubscribe = hub.subscribe(slug, {
         participantId: viewerId,
+        clientIp,
         onUpdate: (onlineParticipantIds, fullSnapshot) => {
           if (!active) return;
           if (fullSnapshot) {
@@ -712,6 +864,14 @@ export function createApp(
       return c.json({ error: parsed.error.issues[0]?.message || 'Nombre inválido' }, 400);
     }
 
+    const counts = await store.getPlanResourceCounts(planRow.id);
+    if (counts.participants >= quotas.maxParticipantsPerPlan) {
+      return c.json(
+        { error: 'Esta quedada ha alcanzado el límite máximo de participantes.' },
+        400
+      );
+    }
+
     try {
       const { participant, participantToken } = await store.addOrGetParticipant(planRow.id, {
         ...parsed.data,
@@ -729,7 +889,7 @@ export function createApp(
 
   app.post('/api/plans/:slug/participants/claim', async (c) => {
     const slug = c.req.param('slug');
-    const claimLimit = pinClaimLimiter.check(`${getClientIp(c.req)}:${slug}`);
+    const claimLimit = pinClaimLimiter.check(`${getClientIp(c, proxyConfig)}:${slug}`);
     if (!claimLimit.allowed) {
       c.header('Retry-After', String(claimLimit.retryAfterSeconds));
       return c.json(
@@ -943,6 +1103,11 @@ export function createApp(
       return c.json({ error: 'Sesión de participante no válida' }, 403);
     }
 
+    const counts = await store.getPlanResourceCounts(planRow.id);
+    if (counts.comments >= quotas.maxCommentsPerPlan) {
+      return c.json({ error: 'Esta quedada ha alcanzado el límite máximo de comentarios.' }, 400);
+    }
+
     try {
       const comment = await store.addComment(
         planRow.id,
@@ -955,6 +1120,26 @@ export function createApp(
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Error al comentar' }, 400);
     }
+  });
+
+  app.delete('/api/plans/:slug/comments/:commentId', async (c) => {
+    const slug = c.req.param('slug');
+    const commentId = c.req.param('commentId');
+    const planRow = await store.getPlanAuthRowBySlug(slug);
+    if (!planRow) return c.json({ error: 'Quedada no encontrada' }, 404);
+
+    const viewerId = await getAuthorId(c, planRow.id);
+    const isAdmin = store.verifyAdminToken(planRow, c.req.header('x-admin-token'));
+    const current = await store.getPlanSnapshotBySlug(slug);
+    const comment = current?.comments.find((entry) => entry.id === commentId);
+    if (!isAdmin && (!viewerId || comment?.participantId !== viewerId)) {
+      return c.json({ error: 'Solo el autor o el organizador puede borrar este comentario' }, 403);
+    }
+    if (!comment) return c.json({ error: 'Comentario no encontrado' }, 404);
+
+    await store.deleteComment(planRow.id, commentId);
+    const snapshot = await broadcast(slug, await getViewerId(c, planRow.id));
+    return c.json({ snapshot });
   });
 
   // ---- RSVP ----
@@ -1013,6 +1198,11 @@ export function createApp(
     const authorId = await getAuthorId(c, planRow.id, parsed.data.participantId);
     if (!authorId) return c.json({ error: 'Sesión de participante no válida' }, 403);
 
+    const counts = await store.getPlanResourceCounts(planRow.id);
+    if (counts.subPolls >= quotas.maxSubPollsPerPlan) {
+      return c.json({ error: 'Esta quedada ha alcanzado el límite máximo de encuestas.' }, 400);
+    }
+
     const pollId = await store.createSubPoll(
       planRow.id,
       parsed.data.category,
@@ -1038,6 +1228,11 @@ export function createApp(
 
     const authorId = await getAuthorId(c, planRow.id, parsed.data.participantId);
     if (!authorId) return c.json({ error: 'Sesión de participante no válida' }, 403);
+
+    const optCount = await store.countSubPollOptions(planRow.id, pollId);
+    if (optCount >= quotas.maxSubPollOptionsPerPoll) {
+      return c.json({ error: 'Esta encuesta ha alcanzado el límite máximo de opciones.' }, 400);
+    }
 
     try {
       const optionId = await store.addSubPollOption(
@@ -1140,6 +1335,14 @@ export function createApp(
     const authorId = await getAuthorId(c, planRow.id, parsed.data.participantId);
     if (!authorId) return c.json({ error: 'Sesión de participante no válida' }, 403);
 
+    const counts = await store.getPlanResourceCounts(planRow.id);
+    if (counts.checklistItems >= quotas.maxChecklistItemsPerPlan) {
+      return c.json(
+        { error: 'Esta quedada ha alcanzado el límite máximo de tareas en la lista.' },
+        400
+      );
+    }
+
     const itemId = await store.addChecklistItem(
       planRow.id,
       parsed.data.title,
@@ -1211,6 +1414,11 @@ export function createApp(
       return c.json({ error: 'Sesión de participante no válida' }, 403);
     }
 
+    const counts = await store.getPlanResourceCounts(planRow.id);
+    if (counts.carpools >= quotas.maxCarpoolsPerPlan) {
+      return c.json({ error: 'Esta quedada ha alcanzado el límite máximo de coches.' }, 400);
+    }
+
     try {
       const rideId = await store.addCarpoolRide(
         planRow.id,
@@ -1224,6 +1432,36 @@ export function createApp(
       return c.json({ rideId, snapshot }, 201);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Error al añadir coche' }, 400);
+    }
+  });
+
+  app.patch('/api/plans/:slug/carpools/:rideId', async (c) => {
+    const slug = c.req.param('slug');
+    const rideId = c.req.param('rideId');
+    const planRow = await store.getPlanAuthRowBySlug(slug);
+    if (!planRow) return c.json({ error: 'Quedada no encontrada' }, 404);
+
+    const viewerId = await getAuthorId(c, planRow.id);
+    const current = await store.getPlanSnapshotBySlug(slug);
+    const ride = current?.carpools.find((entry) => entry.id === rideId);
+    const isAdmin = store.verifyAdminToken(planRow, c.req.header('x-admin-token'));
+    if (!isAdmin && (!viewerId || ride?.driverId !== viewerId)) {
+      return c.json({ error: 'Solo el conductor o el organizador puede editar este coche' }, 403);
+    }
+    if (!ride) return c.json({ error: 'Coche no encontrado' }, 404);
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = updateCarpoolSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Datos de coche inválidos' }, 400);
+    }
+
+    try {
+      await store.updateCarpoolRide(planRow.id, rideId, parsed.data);
+      const snapshot = await broadcast(slug, await getViewerId(c, planRow.id));
+      return c.json({ snapshot });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Error al actualizar' }, 400);
     }
   });
 
@@ -1361,7 +1599,7 @@ export function createApp(
                   : `${participants.length} ${participants.length === 1 ? 'persona apuntada' : 'personas apuntadas'}${plan.location ? ` · ${plan.location}` : ''}. Entra, marca qué días puedes y vota tu favorito.`;
               const origin = resolvePublicOrigin(c.req);
               const ogUrl = `${origin}/e/${encodeURIComponent(slug)}`;
-              const ogImage = `${origin}/api/plans/${encodeURIComponent(slug)}/og.svg${isEn ? '?lang=en' : ''}`;
+              const ogImage = `${origin}/api/plans/${encodeURIComponent(slug)}/og.png${isEn ? '?lang=en' : ''}`;
 
               const metaInjection = [
                 `<meta property="og:type" content="website" />`,
@@ -1369,6 +1607,9 @@ export function createApp(
                 `<meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />`,
                 `<meta property="og:description" content="${escapeHtmlAttr(ogDesc)}" />`,
                 `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />`,
+                `<meta property="og:image:type" content="image/png" />`,
+                `<meta property="og:image:width" content="1200" />`,
+                `<meta property="og:image:height" content="630" />`,
                 `<meta name="twitter:card" content="summary_large_image" />`,
                 `<meta name="twitter:title" content="${escapeHtmlAttr(ogTitle)}" />`,
                 `<meta name="twitter:description" content="${escapeHtmlAttr(ogDesc)}" />`,
@@ -1388,6 +1629,7 @@ export function createApp(
       }
 
       c.header('Cache-Control', 'no-cache');
+      c.header('Content-Security-Policy', APP_HTML_CSP);
       return c.html(indexHtml);
     });
   }

@@ -16,6 +16,7 @@ import type {
   SetRsvpRequest,
   ToggleSubPollVoteRequest,
   ToggleVoteRequest,
+  UpdateCarpoolRequest,
   UpdateChecklistItemRequest,
   UpdateParticipantRequest,
   UpdatePlanSettingsRequest,
@@ -210,6 +211,22 @@ export const api = {
     );
   },
 
+  deleteComment(slug: string, commentId: string): Promise<{ snapshot: PlanSnapshot }> {
+    return requestJson(
+      `/api/plans/${encodeURIComponent(slug)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' },
+      slug
+    );
+  },
+
+  createStreamTicket(slug: string): Promise<{ ticket: string; expiresAt: string }> {
+    return requestJson(
+      `/api/plans/${encodeURIComponent(slug)}/stream-ticket`,
+      { method: 'POST' },
+      slug
+    );
+  },
+
   updatePlan(
     slug: string,
     payload: UpdatePlanSettingsRequest
@@ -355,6 +372,18 @@ export const api = {
     );
   },
 
+  updateCarpoolRide(
+    slug: string,
+    rideId: string,
+    payload: UpdateCarpoolRequest
+  ): Promise<{ snapshot: PlanSnapshot }> {
+    return requestJson(
+      `/api/plans/${encodeURIComponent(slug)}/carpools/${encodeURIComponent(rideId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+      slug
+    );
+  },
+
   toggleCarpoolSeat(
     slug: string,
     rideId: string,
@@ -385,51 +414,118 @@ export function subscribePlanStream(
   },
   options?: { skipInitial?: boolean }
 ): () => void {
-  const params = new URLSearchParams();
-  if (options?.skipInitial) params.set('skipInitial', '1');
   const pToken = getParticipantToken(slug);
-  if (pToken) params.set('participantToken', pToken);
-
-  const qs = params.toString();
-  const es = new EventSource(`/api/plans/${encodeURIComponent(slug)}/stream${qs ? `?${qs}` : ''}`);
-
   let active = true;
+  let currentEs: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempts = 0;
+
   const isCurrentSession = () => active && pToken === getParticipantToken(slug);
 
-  es.onopen = () => {
-    if (!isCurrentSession()) return;
-    callbacks.onConnectionChange?.(true);
+  const clearReconnect = () => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
   };
 
-  es.addEventListener('snapshot', (ev) => {
-    if (!isCurrentSession()) return;
-    try {
-      const parsed = JSON.parse((ev as MessageEvent).data) as PlanSnapshot;
-      callbacks.onSnapshot(parsed);
-      callbacks.onConnectionChange?.(true);
-    } catch {
-      // Ignore malformed chunk
+  const closeCurrentEs = () => {
+    if (currentEs) {
+      currentEs.close();
+      currentEs = null;
     }
-  });
-
-  es.addEventListener('presence', (ev) => {
-    if (!isCurrentSession()) return;
-    try {
-      const parsed = JSON.parse((ev as MessageEvent).data) as { onlineParticipantIds: string[] };
-      callbacks.onPresence?.(parsed.onlineParticipantIds ?? []);
-      callbacks.onConnectionChange?.(true);
-    } catch {
-      // Ignore
-    }
-  });
-
-  es.onerror = () => {
-    if (!isCurrentSession()) return;
-    callbacks.onConnectionChange?.(false);
   };
+
+  const attachEventSource = (ticket: string | null) => {
+    if (!isCurrentSession()) return;
+    closeCurrentEs();
+
+    const params = new URLSearchParams();
+    if (options?.skipInitial) params.set('skipInitial', '1');
+    if (ticket) params.set('ticket', ticket);
+
+    const qs = params.toString();
+    const es = new EventSource(`/api/plans/${encodeURIComponent(slug)}/stream${qs ? `?${qs}` : ''}`);
+    currentEs = es;
+
+    es.onopen = () => {
+      if (!isCurrentSession() || currentEs !== es) return;
+      reconnectAttempts = 0;
+      callbacks.onConnectionChange?.(true);
+    };
+
+    es.addEventListener('snapshot', (ev) => {
+      if (!isCurrentSession() || currentEs !== es) return;
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as PlanSnapshot;
+        callbacks.onSnapshot(parsed);
+        callbacks.onConnectionChange?.(true);
+      } catch {
+        // Ignore malformed chunk
+      }
+    });
+
+    es.addEventListener('presence', (ev) => {
+      if (!isCurrentSession() || currentEs !== es) return;
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as { onlineParticipantIds: string[] };
+        callbacks.onPresence?.(parsed.onlineParticipantIds ?? []);
+        callbacks.onConnectionChange?.(true);
+      } catch {
+        // Ignore
+      }
+    });
+
+    es.onerror = () => {
+      if (!isCurrentSession() || currentEs !== es) return;
+      callbacks.onConnectionChange?.(false);
+      // Single-use SSE tickets cannot be reused on native EventSource retry:
+      // close and schedule a clean reconnect with a fresh ticket.
+      if (pToken) {
+        closeCurrentEs();
+        scheduleAuthenticatedConnect();
+      }
+    };
+  };
+
+  const scheduleAuthenticatedConnect = () => {
+    if (!isCurrentSession()) return;
+    clearReconnect();
+    const delayMs = Math.min(8000, 1500 * Math.pow(1.6, reconnectAttempts));
+    reconnectAttempts += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      void connectAuthenticated();
+    }, delayMs);
+  };
+
+  const connectAuthenticated = async () => {
+    if (!isCurrentSession()) return;
+    try {
+      const { ticket } = await api.createStreamTicket(slug);
+      if (!isCurrentSession()) return;
+      attachEventSource(ticket);
+    } catch (err) {
+      if (!isCurrentSession()) return;
+      callbacks.onConnectionChange?.(false);
+      // If token is no longer valid (401/403/404), connect anonymously so public updates still work.
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        attachEventSource(null);
+        return;
+      }
+      scheduleAuthenticatedConnect();
+    }
+  };
+
+  if (pToken) {
+    void connectAuthenticated();
+  } else {
+    attachEventSource(null);
+  }
 
   return () => {
     active = false;
-    es.close();
+    clearReconnect();
+    closeCurrentEs();
   };
 }

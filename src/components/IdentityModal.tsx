@@ -42,6 +42,7 @@ export function IdentityModal({
   const [color, setColor] = useState(AVATAR_COLORS[participantCount % AVATAR_COLORS.length]);
   const [emoji, setEmoji] = useState(AVATAR_EMOJIS[participantCount % AVATAR_EMOJIS.length]);
   const [pin, setPin] = useState('');
+  const [removePin, setRemovePin] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const initializedRef = useRef<{ open: boolean; mode: 'join' | 'edit' }>({
@@ -61,6 +62,7 @@ export function IdentityModal({
     initializedRef.current = { open: true, mode };
     setError(null);
     setPin('');
+    setRemovePin(false);
     if (mode === 'edit' && currentParticipant) {
       setName(currentParticipant.name);
       setColor(currentParticipant.avatarColor);
@@ -84,7 +86,7 @@ export function IdentityModal({
         setError(t.identity.errWriteName);
         return;
       }
-      if (pin.trim() && pin.trim().length < 4) {
+      if (!removePin && pin.trim() && pin.trim().length < 4) {
         setError(t.identity.errPinLength);
         return;
       }
@@ -94,7 +96,7 @@ export function IdentityModal({
           name: name.trim(),
           avatarColor: color,
           avatarEmoji: emoji,
-          ...(pin.trim() ? { pin: pin.trim() } : {}),
+          ...(removePin ? { pin: '' } : pin.trim() ? { pin: pin.trim() } : {}),
         });
         onClose();
       } catch (err) {
@@ -317,25 +319,46 @@ export function IdentityModal({
               </div>
 
               <div>
-                <label className="flex items-center gap-1.5 text-xs font-medium text-stone-600 dark:text-slate-300 mb-1">
-                  <KeyRound className="h-3.5 w-3.5 text-teal-600" />
-                  <span>
-                    {t.identity.pinLabel}{' '}
-                    <span className="text-stone-400 font-normal">
-                      ({t.common.optional}
-                      {currentParticipant?.hasPin ? ` · ${t.identity.pinAlreadySet}` : ''})
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-stone-600 dark:text-slate-300">
+                    <KeyRound className="h-3.5 w-3.5 text-teal-600" />
+                    <span>
+                      {t.identity.pinLabel}{' '}
+                      <span className="text-stone-400 font-normal">
+                        ({t.common.optional}
+                        {currentParticipant?.hasPin && !removePin ? ` · ${t.identity.pinAlreadySet}` : ''})
+                      </span>
                     </span>
-                  </span>
-                </label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={12}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value)}
-                  placeholder={t.identity.pinPlaceholder}
-                  className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 px-3 py-2 text-xs outline-none focus:border-teal-500"
-                />
+                  </label>
+                  {mode === 'edit' && currentParticipant?.hasPin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRemovePin((prev) => !prev);
+                        setPin('');
+                        setError(null);
+                      }}
+                      className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                    >
+                      {removePin ? t.identity.keepPinBtn : t.identity.removePinBtn}
+                    </button>
+                  )}
+                </div>
+                {removePin ? (
+                  <p className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                    {t.identity.removePinNotice}
+                  </p>
+                ) : (
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={12}
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value)}
+                    placeholder={t.identity.pinPlaceholder}
+                    className="w-full rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 px-3 py-2 text-xs outline-none focus:border-teal-500"
+                  />
+                )}
               </div>
             </>
           )}

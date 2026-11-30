@@ -75,6 +75,21 @@ export interface UpdatePlanSettingsInput {
   retentionDays?: number;
 }
 
+export interface PlanResourceCounts {
+  participants: number;
+  comments: number;
+  subPolls: number;
+  checklistItems: number;
+  carpools: number;
+}
+
+export interface UpdateCarpoolRideInput {
+  origin?: string;
+  seatsTotal?: number;
+  departureTime?: string;
+  notes?: string;
+}
+
 export interface StoreHealthStatus {
   ok: boolean;
   driver: 'postgres' | 'sqlite';
@@ -165,6 +180,7 @@ export interface ShalendarStore {
     body: string,
     date?: string | null
   ): Promise<CommentEntry>;
+  deleteComment(planId: string, commentId: string): Promise<boolean>;
 
   setRsvp(
     planId: string,
@@ -222,12 +238,19 @@ export interface ShalendarStore {
     departureTime?: string,
     notes?: string
   ): Promise<string>;
+  updateCarpoolRide(
+    planId: string,
+    rideId: string,
+    updates: UpdateCarpoolRideInput
+  ): Promise<void>;
   toggleCarpoolSeat(
     planId: string,
     rideId: string,
     participantId: string
   ): Promise<{ joined: boolean }>;
   deleteCarpoolRide(planId: string, rideId: string): Promise<void>;
+  getPlanResourceCounts(planId: string): Promise<PlanResourceCounts>;
+  countSubPollOptions(planId: string, pollId: string): Promise<number>;
 
   updatePlanSettings(slug: string, updates: UpdatePlanSettingsInput): Promise<Plan | null>;
   extendPlanExpiration(slug: string, extraDays?: number): Promise<Plan | null>;

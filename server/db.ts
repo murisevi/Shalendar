@@ -1013,11 +1013,37 @@ export class ShalendarDB {
   }
 
   deleteParticipant(planId: string, participantId: string): boolean {
-    const info = this.db
-      .prepare('DELETE FROM participants WHERE id = ? AND plan_id = ?')
-      .run(participantId, planId);
-    if (Number(info.changes) > 0) this.touchPlanActivity(planId);
-    return Number(info.changes) > 0;
+    this.db.exec('BEGIN');
+    try {
+      const info = this.db
+        .prepare('DELETE FROM participants WHERE id = ? AND plan_id = ?')
+        .run(participantId, planId);
+      const deleted = Number(info.changes) > 0;
+      if (deleted) {
+        const planRow = this.db
+          .prepare('SELECT required_participant_ids FROM plans WHERE id = ?')
+          .get(planId) as Record<string, unknown> | undefined;
+        if (planRow?.required_participant_ids) {
+          try {
+            const parsed = JSON.parse(String(planRow.required_participant_ids));
+            if (Array.isArray(parsed) && parsed.includes(participantId)) {
+              const pruned = parsed.filter((id) => id !== participantId);
+              this.db
+                .prepare('UPDATE plans SET required_participant_ids = ? WHERE id = ?')
+                .run(JSON.stringify(pruned), planId);
+            }
+          } catch {
+            // Keep existing value if malformed
+          }
+        }
+      }
+      this.db.exec('COMMIT');
+      if (deleted) this.touchPlanActivity(planId);
+      return deleted;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   deletePlan(slug: string): boolean {
@@ -1179,6 +1205,15 @@ export class ShalendarDB {
       body: body.trim(),
       createdAt,
     };
+  }
+
+  deleteComment(planId: string, commentId: string): boolean {
+    const info = this.db
+      .prepare('DELETE FROM comments WHERE id = ? AND plan_id = ?')
+      .run(commentId, planId);
+    const deleted = Number(info.changes) > 0;
+    if (deleted) this.touchPlanActivity(planId);
+    return deleted;
   }
 
   // ---- RSVP ----
@@ -1448,6 +1483,81 @@ export class ShalendarDB {
   deleteCarpoolRide(planId: string, rideId: string): void {
     this.db.prepare('DELETE FROM carpool_rides WHERE id = ? AND plan_id = ?').run(rideId, planId);
     this.touchPlanActivity(planId);
+  }
+
+  updateCarpoolRide(
+    planId: string,
+    rideId: string,
+    updates: { origin?: string; seatsTotal?: number; departureTime?: string; notes?: string }
+  ): void {
+    const existing = this.db
+      .prepare('SELECT origin, seats_total, departure_time, notes FROM carpool_rides WHERE id = ? AND plan_id = ?')
+      .get(rideId, planId) as Record<string, unknown> | undefined;
+    if (!existing) throw new Error('Coche no encontrado');
+
+    const nextOrigin = updates.origin !== undefined ? updates.origin.trim() : String(existing.origin);
+    if (nextOrigin.length < 2) throw new ValidationError('Indica desde dónde sales');
+    const nextSeats =
+      updates.seatsTotal !== undefined
+        ? Math.max(1, Math.min(9, Math.trunc(updates.seatsTotal)))
+        : Number(existing.seats_total ?? 1);
+
+    const passengerCountRow = this.db
+      .prepare('SELECT COUNT(*) as c FROM carpool_passengers WHERE ride_id = ?')
+      .get(rideId) as Record<string, unknown>;
+    const passengerCount = Number(passengerCountRow?.c ?? 0);
+    if (nextSeats < passengerCount) {
+      throw new ValidationError(
+        'No puedes reducir las plazas por debajo de los pasajeros ya apuntados'
+      );
+    }
+
+    const nextDeparture =
+      updates.departureTime !== undefined
+        ? updates.departureTime.trim()
+        : String(existing.departure_time ?? '');
+    const nextNotes =
+      updates.notes !== undefined ? updates.notes.trim() : String(existing.notes ?? '');
+
+    this.db
+      .prepare(
+        'UPDATE carpool_rides SET origin = ?, seats_total = ?, departure_time = ?, notes = ? WHERE id = ? AND plan_id = ?'
+      )
+      .run(nextOrigin, nextSeats, nextDeparture, nextNotes, rideId, planId);
+    this.touchPlanActivity(planId);
+  }
+
+  getPlanResourceCounts(planId: string): {
+    participants: number;
+    comments: number;
+    subPolls: number;
+    checklistItems: number;
+    carpools: number;
+  } {
+    const row = this.db
+      .prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM participants WHERE plan_id = ?) AS participants,
+          (SELECT COUNT(*) FROM comments WHERE plan_id = ?) AS comments,
+          (SELECT COUNT(*) FROM sub_polls WHERE plan_id = ?) AS sub_polls,
+          (SELECT COUNT(*) FROM checklist_items WHERE plan_id = ?) AS checklist_items,
+          (SELECT COUNT(*) FROM carpool_rides WHERE plan_id = ?) AS carpools
+      `)
+      .get(planId, planId, planId, planId, planId) as Record<string, unknown> | undefined;
+    return {
+      participants: Number(row?.participants ?? 0),
+      comments: Number(row?.comments ?? 0),
+      subPolls: Number(row?.sub_polls ?? 0),
+      checklistItems: Number(row?.checklist_items ?? 0),
+      carpools: Number(row?.carpools ?? 0),
+    };
+  }
+
+  countSubPollOptions(planId: string, pollId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS c FROM sub_poll_options WHERE plan_id = ? AND poll_id = ?')
+      .get(planId, pollId) as Record<string, unknown> | undefined;
+    return Number(row?.c ?? 0);
   }
 
   // ---- Plan Settings ----

@@ -110,13 +110,21 @@ describe.each(['SQLite', 'PostgreSQL'] as const)('QA regressions: %s', (driver) 
     return { snapshot, close: async () => { controller.abort(); await reader.cancel(); } };
   }
 
-  it('QA-01/15: initial and external SSE snapshots use token identity, including after recovery', async () => {
+  it('QA-01/15: initial and external SSE snapshots use single-use ticket identity, including after recovery', async () => {
     const f = await fixture({ blindVoting: true });
     await req(f.base + '/votes/toggle', 'POST', { participantId: f.owner.id, date: '2026-12-04' }, f.auth);
     const anonymous = await openStream(f.base + '/stream?participantId=' + f.owner.id);
     try { expect((await anonymous.snapshot()).votes).toEqual([]); } finally { await anonymous.close(); }
     const recovered = await req(f.base + '/participants/claim', 'POST', { name: 'Owner', pin: '1234' });
-    const authenticated = await openStream(f.base + '/stream?participantToken=' + recovered.data.participantToken + '&participantId=' + f.guest.id);
+    // Permanent participantToken in URL query string must NOT authenticate SSE anymore
+    const leaked = await openStream(f.base + '/stream?participantToken=' + recovered.data.participantToken + '&participantId=' + f.guest.id);
+    try { expect((await leaked.snapshot()).votes).toEqual([]); } finally { await leaked.close(); }
+    // Single-use stream ticket authenticates cleanly via POST header
+    const ticketRes = await req(f.base + '/stream-ticket', 'POST', undefined, {
+      'X-Participant-Token': recovered.data.participantToken,
+    });
+    expect(ticketRes.status).toBe(200);
+    const authenticated = await openStream(f.base + '/stream?ticket=' + ticketRes.data.ticket + '&participantId=' + f.guest.id);
     try {
       expect((await authenticated.snapshot()).votes).toHaveLength(1);
       await req(f.base + '/comments', 'POST', { participantId: f.guest.id, body: 'External change' }, f.guestAuth);

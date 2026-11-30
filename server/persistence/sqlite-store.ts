@@ -14,8 +14,10 @@ import type { ShalendarDB } from '../db.js';
 import type {
   CreatePlanInput,
   PlanAuthRow,
+  PlanResourceCounts,
   ShalendarStore,
   StoreHealthStatus,
+  UpdateCarpoolRideInput,
   UpdatePlanSettingsInput,
 } from '../store.js';
 import type { PurgeSummary } from './repository.js';
@@ -165,6 +167,10 @@ export class SqliteShalendarStore implements ShalendarStore {
     return this.db.addComment(planId, participantId, body, date);
   }
 
+  async deleteComment(planId: string, commentId: string): Promise<boolean> {
+    return this.db.deleteComment(planId, commentId);
+  }
+
   async setRsvp(
     planId: string,
     participantId: string,
@@ -249,6 +255,14 @@ export class SqliteShalendarStore implements ShalendarStore {
     return this.db.addCarpoolRide(planId, driverId, origin, seatsTotal, departureTime, notes);
   }
 
+  async updateCarpoolRide(
+    planId: string,
+    rideId: string,
+    updates: UpdateCarpoolRideInput
+  ): Promise<void> {
+    this.db.updateCarpoolRide(planId, rideId, updates);
+  }
+
   async toggleCarpoolSeat(
     planId: string,
     rideId: string,
@@ -259,6 +273,14 @@ export class SqliteShalendarStore implements ShalendarStore {
 
   async deleteCarpoolRide(planId: string, rideId: string): Promise<void> {
     this.db.deleteCarpoolRide(planId, rideId);
+  }
+
+  async getPlanResourceCounts(planId: string): Promise<PlanResourceCounts> {
+    return this.db.getPlanResourceCounts(planId);
+  }
+
+  async countSubPollOptions(planId: string, pollId: string): Promise<number> {
+    return this.db.countSubPollOptions(planId, pollId);
   }
 
   async updatePlanSettings(slug: string, updates: UpdatePlanSettingsInput): Promise<Plan | null> {

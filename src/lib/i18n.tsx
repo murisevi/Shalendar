@@ -22,6 +22,7 @@ export interface Translations {
     save: string;
     saving: string;
     close: string;
+    edit: string;
     delete: string;
     copy: string;
     copied: string;
@@ -170,6 +171,7 @@ export interface Translations {
       backupDownloaded: string;
       backupErr: string;
       commentErr: string;
+      commentDeleted: string;
       rsvpUpdated: string;
       rsvpErr: string;
       icsDownloaded: string;
@@ -181,6 +183,7 @@ export interface Translations {
       winnerCleared: string;
       pollDeleted: string;
       carPublished: string;
+      carUpdated: string;
       seatReserved: string;
       seatReleased: string;
       seatReserveErr: string;
@@ -263,6 +266,7 @@ export interface Translations {
     dayCommentsTitle: string;
     dayCommentPlaceholder: string;
     sendCommentAria: string;
+    deleteCommentTitle: string;
   };
   voting: {
     title: string;
@@ -354,6 +358,7 @@ export interface Translations {
     unassignTaskTitle: string;
     reassignTaskTitle: string;
     claimTaskBtn: string;
+    editTaskTitle: string;
     carpoolTitle: string;
     carpoolSubtitle: string;
     offerCarBtn: string;
@@ -369,6 +374,7 @@ export interface Translations {
     releaseSeatBtn: string;
     reserveSeatBtn: string;
     youAreDriver: string;
+    editCarTitle: string;
     deleteCarTitle: string;
   };
   identity: {
@@ -385,6 +391,9 @@ export interface Translations {
     pinLabel: string;
     pinAlreadySet: string;
     pinPlaceholder: string;
+    removePinBtn: string;
+    removePinNotice: string;
+    keepPinBtn: string;
     saveChangesBtn: string;
     verifyingBtn: string;
     recoverSessionBtn: string;
@@ -516,6 +525,7 @@ export interface Translations {
     paintYes: string;
     paintMaybe: string;
     paintNo: string;
+    paintClear: string;
     voteModeRanking: string;
     voteModeMatrix: string;
     logPolls: string;
@@ -550,6 +560,7 @@ const ES: Translations = {
     save: 'Guardar',
     saving: 'Guardando...',
     close: 'Cerrar',
+    edit: 'Editar',
     delete: 'Eliminar',
     copy: 'Copiar',
     copied: '¡Copiado!',
@@ -705,6 +716,7 @@ const ES: Translations = {
       backupDownloaded: 'Copia .json descargada',
       backupErr: 'No se pudo descargar la copia de seguridad',
       commentErr: 'Error al enviar nota',
+      commentDeleted: 'Comentario eliminado',
       rsvpUpdated: 'Asistencia actualizada',
       rsvpErr: 'Error al guardar RSVP',
       icsDownloaded: 'Archivo .ics descargado',
@@ -716,6 +728,7 @@ const ES: Translations = {
       winnerCleared: 'Ganadora desmarcada',
       pollDeleted: 'Encuesta eliminada',
       carPublished: 'Coche publicado',
+      carUpdated: 'Coche actualizado',
       seatReserved: 'Plaza reservada en el coche',
       seatReleased: 'Plaza liberada',
       seatReserveErr: 'No se pudo reservar',
@@ -793,6 +806,7 @@ const ES: Translations = {
     dayCommentsTitle: 'Comentarios de este día',
     dayCommentPlaceholder: 'Añadir comentario para este día...',
     sendCommentAria: 'Enviar comentario',
+    deleteCommentTitle: 'Eliminar comentario',
   },
   voting: {
     title: 'Mejores días y votación',
@@ -898,6 +912,7 @@ const ES: Translations = {
     unassignTaskTitle: 'Soltar tarea',
     reassignTaskTitle: 'Reasignarme esta tarea',
     claimTaskBtn: 'Me encargo',
+    editTaskTitle: 'Editar tarea',
     carpoolTitle: 'Reparto de coches (Carpooling)',
     carpoolSubtitle: 'Ofrece plazas libres en tu coche o reserva sitio en el de un amigo.',
     offerCarBtn: 'Ofrecer coche',
@@ -913,6 +928,7 @@ const ES: Translations = {
     releaseSeatBtn: 'Tienes plaza (soltar)',
     reserveSeatBtn: 'Reservar plaza',
     youAreDriver: 'Eres el conductor',
+    editCarTitle: 'Editar coche',
     deleteCarTitle: 'Eliminar coche',
   },
   identity: {
@@ -931,6 +947,9 @@ const ES: Translations = {
     pinLabel: 'PIN multi-dispositivo',
     pinAlreadySet: 'ya configurado',
     pinPlaceholder: '4+ dígitos para recuperar tu perfil desde otro móvil',
+    removePinBtn: 'Quitar PIN',
+    removePinNotice: 'Tu PIN se eliminará al guardar cambios.',
+    keepPinBtn: 'Mantener PIN',
     saveChangesBtn: 'Guardar cambios',
     verifyingBtn: 'Verificando...',
     recoverSessionBtn: 'Recuperar mi sesión',
@@ -1070,6 +1089,7 @@ const ES: Translations = {
     paintYes: 'Sí',
     paintMaybe: 'Quizás',
     paintNo: 'No',
+    paintClear: 'Borrar',
     voteModeRanking: 'Ranking',
     voteModeMatrix: 'Comparativa',
     logPolls: 'Sitio',
@@ -1104,6 +1124,7 @@ const EN: Translations = {
     save: 'Save',
     saving: 'Saving...',
     close: 'Close',
+    edit: 'Edit',
     delete: 'Delete',
     copy: 'Copy',
     copied: 'Copied!',
@@ -1259,6 +1280,7 @@ const EN: Translations = {
       backupDownloaded: '.json backup downloaded',
       backupErr: 'Could not download the backup',
       commentErr: 'Failed to post note',
+      commentDeleted: 'Comment deleted',
       rsvpUpdated: 'RSVP updated',
       rsvpErr: 'Failed to save RSVP',
       icsDownloaded: '.ics file downloaded',
@@ -1270,6 +1292,7 @@ const EN: Translations = {
       winnerCleared: 'Winner cleared',
       pollDeleted: 'Poll deleted',
       carPublished: 'Ride published',
+      carUpdated: 'Ride updated',
       seatReserved: 'Seat reserved in the car',
       seatReleased: 'Seat released',
       seatReserveErr: 'Could not reserve seat',
@@ -1347,6 +1370,7 @@ const EN: Translations = {
     dayCommentsTitle: 'Comments for this day',
     dayCommentPlaceholder: 'Add a comment for this day...',
     sendCommentAria: 'Send comment',
+    deleteCommentTitle: 'Delete comment',
   },
   voting: {
     title: 'Best days & voting',
@@ -1451,6 +1475,7 @@ const EN: Translations = {
     unassignTaskTitle: 'Unassign task',
     reassignTaskTitle: 'Assign this task to me',
     claimTaskBtn: "I'll take it",
+    editTaskTitle: 'Edit task',
     carpoolTitle: 'Carpooling',
     carpoolSubtitle: "Offer spare seats in your car or claim a spot in a friend's ride.",
     offerCarBtn: 'Offer a ride',
@@ -1466,6 +1491,7 @@ const EN: Translations = {
     releaseSeatBtn: 'Seat reserved (release)',
     reserveSeatBtn: 'Reserve a seat',
     youAreDriver: "You're the driver",
+    editCarTitle: 'Edit ride',
     deleteCarTitle: 'Delete ride',
   },
   identity: {
@@ -1484,6 +1510,9 @@ const EN: Translations = {
     pinLabel: 'Multi-device PIN',
     pinAlreadySet: 'already set',
     pinPlaceholder: '4+ digits to recover your profile on another device',
+    removePinBtn: 'Remove PIN',
+    removePinNotice: 'Your PIN will be removed when you save.',
+    keepPinBtn: 'Keep PIN',
     saveChangesBtn: 'Save changes',
     verifyingBtn: 'Verifying...',
     recoverSessionBtn: 'Recover my session',
@@ -1621,6 +1650,7 @@ const EN: Translations = {
     paintYes: 'Yes',
     paintMaybe: 'Maybe',
     paintNo: 'No',
+    paintClear: 'Erase',
     voteModeRanking: 'Ranking',
     voteModeMatrix: 'Comparison',
     logPolls: 'Place',

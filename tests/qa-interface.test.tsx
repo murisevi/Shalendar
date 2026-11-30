@@ -155,8 +155,12 @@ it('QA-13: the client downloads backups with organizer auth, reports errors, and
   await expect(api.downloadBackup(created.plan.slug)).rejects.toThrow('Forbidden');
 });
 
-it('QA-15: client discards queued snapshots from an old identity even before its stream closes', () => {
+it('QA-15: client discards queued snapshots from an old identity even before its stream closes', async () => {
   const onSnapshot = vi.fn();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ ticket: 'ephemeral-ticket-1', expiresAt: new Date(Date.now() + 30000).toISOString() })))
+  );
   const stopAnonymous = subscribePlanStream(created.plan.slug, { onSnapshot });
   const anonymous = FakeEventSource.instances[0];
   saveParticipantToken(created.plan.slug, created.participantToken);
@@ -164,8 +168,10 @@ it('QA-15: client discards queued snapshots from an old identity even before its
   expect(onSnapshot).not.toHaveBeenCalled();
   stopAnonymous(); expect(anonymous.closed).toBe(true);
   const stopAuthenticated = subscribePlanStream(created.plan.slug, { onSnapshot });
+  await settle(() => FakeEventSource.instances.length === 2);
   const authenticated = FakeEventSource.instances[1];
-  expect(authenticated.url).toContain('participantToken=' + created.participantToken);
+  expect(authenticated.url).toContain('ticket=ephemeral-ticket-1');
+  expect(authenticated.url).not.toContain(created.participantToken);
   authenticated.emit(snapshot); expect(onSnapshot).toHaveBeenCalledTimes(1);
   saveParticipantToken(created.plan.slug, null);
   authenticated.emit(snapshot); expect(onSnapshot).toHaveBeenCalledTimes(1);
@@ -178,6 +184,7 @@ it('QA-15: joining through PlanView without reload reconnects SSE and keeps own 
   await render(<PlanView slug={created.plan.slug} onGoHome={() => {}} theme="light" onToggleTheme={() => {}} />);
   await settle(() => FakeEventSource.instances.length === 1);
   const anonymous = FakeEventSource.instances[0];
+  expect(anonymous.url).toContain('skipInitial=1');
   await click(button('Join with my name'));
   const dialog = container.querySelector('[role="dialog"]')!;
   await enter(dialog.querySelector<HTMLInputElement>('input[type="text"]')!, 'New guest');
@@ -186,7 +193,9 @@ it('QA-15: joining through PlanView without reload reconnects SSE and keeps own 
   expect(anonymous.closed).toBe(true);
   const token = getParticipantToken(created.plan.slug)!;
   const participant = db.getParticipantByToken(created.plan.id, token)!;
-  expect(FakeEventSource.instances[1].url).toContain('participantToken=' + token);
+  expect(FakeEventSource.instances[1].url).toContain('ticket=');
+  expect(FakeEventSource.instances[1].url).toContain('skipInitial=1');
+  expect(FakeEventSource.instances[1].url).not.toContain(token);
   db.toggleVote(created.plan.id, participant.id, '2099-12-05');
   db.addComment(created.plan.id, created.participant.id, 'External comment');
   const next = db.getPlanSnapshotBySlug(created.plan.slug, { viewerParticipantId: participant.id })!;

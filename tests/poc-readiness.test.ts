@@ -517,8 +517,13 @@ describe.each(['SQLite', 'PostgreSQL'] as const)('PoC readiness & persistence sa
       };
     }
 
-    const close1 = await connectSse(`?skipInitial=1&participantToken=${ownerToken}`, receivedByOwner);
-    const close2 = await connectSse(`?skipInitial=1&participantToken=${guestToken}`, receivedByGuest);
+    const ownerTicket = await req(`${base}/stream-ticket`, 'POST', undefined, { 'X-Participant-Token': ownerToken });
+    const guestTicket = await req(`${base}/stream-ticket`, 'POST', undefined, { 'X-Participant-Token': guestToken });
+    expect(ownerTicket.status).toBe(200);
+    expect(guestTicket.status).toBe(200);
+
+    const close1 = await connectSse(`?skipInitial=1&ticket=${ownerTicket.data.ticket}`, receivedByOwner);
+    const close2 = await connectSse(`?skipInitial=1&ticket=${guestTicket.data.ticket}`, receivedByGuest);
     const close3 = await connectSse(`?skipInitial=1`, receivedByAnon);
 
     const spy = vi.spyOn(store, 'getPlanSnapshotBySlug');
@@ -592,7 +597,8 @@ describe('Production proxy OG tags, malformed URLs, static fallback & config saf
       expect(ogHtmlRes.headers.get('cache-control')).toBe('no-cache');
       const html = await ogHtmlRes.text();
       expect(html).toContain(`https://shalendar.example.com/e/${created.plan.slug}`);
-      expect(html).toContain(`https://shalendar.example.com/api/plans/${created.plan.slug}/og.svg`);
+      expect(html).toContain(`https://shalendar.example.com/api/plans/${created.plan.slug}/og.png`);
+      expect(html).toContain('og:image:type" content="image/png"');
 
       // Malformed percent-encoding must NOT crash with 500
       const malformedRes = await app.request('/e/%E0%A4%A');

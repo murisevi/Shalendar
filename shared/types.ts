@@ -300,6 +300,13 @@ export interface AddCarpoolRequest {
   notes?: string;
 }
 
+export interface UpdateCarpoolRequest {
+  origin?: string;
+  seatsTotal?: number;
+  departureTime?: string;
+  notes?: string;
+}
+
 export interface SlotDaySummary {
   slot: SpecificSlot;
   yes: Participant[];

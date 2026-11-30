@@ -17,6 +17,7 @@ import {
   Clock,
   Crown,
   Download,
+  Eraser,
   Grid3X3,
   ImageDown,
   MapPin,
@@ -28,6 +29,7 @@ import {
   Settings,
   Share2,
   Sun,
+  Trash2,
   UserPlus,
   Vote,
 } from 'lucide-react';
@@ -137,7 +139,7 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
   const [voteMode, setVoteMode] = useState<'ranking' | 'matrix'>('ranking');
   const [logSection, setLogSection] = useState<Exclude<LogisticsSection, 'all'>>('polls');
   const [paintMode, setPaintMode] = useState(false);
-  const [paintBrush, setPaintBrush] = useState<AvailabilityStatus>('yes');
+  const [paintBrush, setPaintBrush] = useState<AvailabilityStatus | 'clear'>('yes');
   const [pendingPaint, setPendingPaint] = useState(false);
   const [daySheetOpen, setDaySheetOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -304,15 +306,19 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
   // Old stream callbacks also reject snapshots once local session credentials change.
   useEffect(() => {
     if (loading || notFound || expired || loadError || snapshot?.plan.slug !== slug) return;
-    return subscribePlanStream(slug, {
-      onSnapshot: (next) => {
-        if (pendingAvailabilityWritesRef.current > 0) return;
-        setSnapshot(next);
-        if (next.onlineParticipantIds) setOnlineIds(next.onlineParticipantIds);
+    return subscribePlanStream(
+      slug,
+      {
+        onSnapshot: (next) => {
+          if (pendingAvailabilityWritesRef.current > 0) return;
+          setSnapshot(next);
+          if (next.onlineParticipantIds) setOnlineIds(next.onlineParticipantIds);
+        },
+        onPresence: setOnlineIds,
+        onConnectionChange: setLiveConnected,
       },
-      onPresence: setOnlineIds,
-      onConnectionChange: setLiveConnected,
-    });
+      { skipInitial: true }
+    );
   }, [slug, loading, notFound, expired, loadError, myParticipantId, sessionVersion, snapshot?.plan.slug]);
 
   // Re-sync immediately when returning from WhatsApp / background tab or regaining network
@@ -775,6 +781,16 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
     } catch (err) {
       showToast(err instanceof Error ? err.message : t.plan.toasts.commentErr, 'err');
       return false;
+    }
+  }
+
+  async function handleDeleteComment(commentId: string) {
+    try {
+      const res = await api.deleteComment(slug, commentId);
+      setSnapshot(res.snapshot);
+      showToast(t.plan.toasts.commentDeleted);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t.plan.toasts.deleteErr, 'err');
     }
   }
 
@@ -1316,6 +1332,16 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
           throw err;
         }
       }}
+      onUpdateCarpool={async (rideId, updates) => {
+        try {
+          const res = await api.updateCarpoolRide(slug, rideId, updates);
+          setSnapshot(res.snapshot);
+          showToast(t.plan.toasts.carUpdated);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : t.plan.toasts.saveErr, 'err');
+          throw err;
+        }
+      }}
       onToggleCarpoolSeat={async (rideId) => {
         if (!me) return;
         try {
@@ -1370,6 +1396,8 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
       }}
       onToggleVote={handleToggleVote}
       onAddComment={(d, body) => handleAddComment(d, body)}
+      onDeleteComment={handleDeleteComment}
+      isAdmin={isAdmin}
       onRequireIdentity={requireIdentity}
     />
   );
@@ -1390,6 +1418,15 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
           {generalComments.map((c) => {
             const author = participantById.get(c.participantId);
             const mine = me?.id === c.participantId;
+            const canDelete = Boolean(isAdmin || mine);
+            const timeLabel = c.createdAt
+              ? new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'es-ES', {
+                  day: 'numeric',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }).format(new Date(c.createdAt))
+              : '';
             return (
               <div
                 key={c.id}
@@ -1401,11 +1438,32 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
               >
                 {author && <Avatar participant={author} size="xs" className="mt-0.5" />}
                 <div className="min-w-0 flex-1">
-                  <span className="font-bold text-stone-800 dark:text-slate-100">
-                    {author?.name ?? t.common.friendFallback}
-                  </span>
+                  <div className="flex flex-wrap items-baseline gap-1.5">
+                    <span className="font-bold text-stone-800 dark:text-slate-100">
+                      {author?.name ?? t.common.friendFallback}
+                    </span>
+                    {timeLabel && (
+                      <time
+                        dateTime={c.createdAt}
+                        className="text-[10px] text-stone-400 dark:text-slate-500"
+                      >
+                        {timeLabel}
+                      </time>
+                    )}
+                  </div>
                   <p className="text-stone-600 dark:text-slate-300 mt-0.5 break-words">{c.body}</p>
                 </div>
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteComment(c.id)}
+                    title={t.inspector.deleteCommentTitle}
+                    aria-label={t.inspector.deleteCommentTitle}
+                    className="shrink-0 p-1 text-stone-400 hover:text-rose-500 transition cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -1909,6 +1967,13 @@ export function PlanView({ slug, onGoHome, theme, onToggleTheme }: PlanViewProps
                           icon: X,
                           on: 'bg-rose-500 text-white border-rose-500',
                           off: 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border-rose-200/80 dark:border-rose-800/60',
+                        },
+                        {
+                          id: 'clear',
+                          label: t.mobile.paintClear,
+                          icon: Eraser,
+                          on: 'bg-stone-700 dark:bg-slate-200 text-white dark:text-slate-900 border-stone-700 dark:border-slate-200',
+                          off: 'bg-stone-100 dark:bg-slate-800 text-stone-700 dark:text-slate-200 border-stone-200/80 dark:border-slate-700',
                         },
                       ] as const
                     ).map((b) => {
